@@ -107,7 +107,7 @@ struct StatusIcon: View {
 }
 
 struct BackupView: View {
-    enum Tab: String, CaseIterable { case backup = "Backup", activity = "Activity", recovery = "Recovery" }
+    enum Tab: String, CaseIterable { case backup = "Backup", recovery = "Recovery", log = "Log" }
 
     @ObservedObject var backup: BackupModel
     @AppStorage("tab") private var tab = Tab.backup
@@ -118,8 +118,8 @@ struct BackupView: View {
             Group {
                 switch tab {
                 case .backup: OverviewTab(backup: backup)
-                case .activity: ActivityTab(backup: backup)
                 case .recovery: RecoveryTab(backup: backup)
+                case .log: LogTab(backup: backup)
                 }
             }
             // Takes all the room, also when there is little to show, so the bar stays at the bottom.

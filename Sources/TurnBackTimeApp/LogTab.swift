@@ -1,0 +1,146 @@
+import SwiftUI
+import TurnBackTimeCore
+
+/// One line for every backup, newest first. A click shows what it did.
+struct LogTab: View {
+    @ObservedObject var backup: BackupModel
+    @State var open: Set<LogEntry.ID> = []
+
+    var body: some View {
+        if backup.activity.isEmpty {
+            ContentUnavailableView("Nothing in the Log Yet", systemImage: "list.bullet", description: Text("Every backup gets a line here, with what it did."))
+        } else {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
+                    ForEach(LogDay.days(backup.activity)) { day in
+                        Section {
+                            ForEach(day.entries) { entry in
+                                LogRow(entry: entry, isOpen: Binding(get: { open.contains(entry.id) }, set: { if $0 { open.insert(entry.id) } else { open.remove(entry.id) } }))
+                                Divider().padding(.leading, 18)
+                            }
+                        } header: {
+                            Text(day.title).font(.headline)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(EdgeInsets(top: 14, leading: 18, bottom: 6, trailing: 18))
+                                .background(.background)
+                        }
+                    }
+                }
+                .padding(.bottom, 14)
+            }
+        }
+    }
+}
+
+struct LogEntry: Identifiable {
+    /// By when it started, so that a line stays open when a new one comes above it.
+    struct ID: Hashable { var started: Date; var number: Int }
+
+    var id: ID
+    var activity: Activity
+
+    /// What happened, in a few words.
+    var summary: String {
+        let a = activity
+        if a.cause == .unreachable { return "Waiting for the drive" }
+        if a.cause == .busy { return "Waiting for another computer" }
+        if !a.cancelled, let error = a.error { return error.split(separator: "\n").first.map(String.init) ?? "Failed" }
+        var parts: [String] = []
+        if let r = a.run {
+            parts = [(r.newFiles, "new"), (r.changedFiles, "changed"), (r.removedFiles, "deleted")].filter { $0.0 > 0 }.map { "\($0.0.formatted()) \($0.1)" }
+            if parts.isEmpty && !a.cancelled { parts = ["Nothing new"] }
+        }
+        if a.cancelled { parts.insert("Stopped", at: 0) }
+        if a.offline == true { parts.append("kept on this Mac") }
+        if !a.warnings.isEmpty { parts.append(Format.count(a.warnings.count, "warning")) }
+        return parts.isEmpty ? "Backed up" : parts.joined(separator: ", ")
+    }
+
+    var duration: TimeInterval { activity.finished.timeIntervalSince(activity.started) }
+}
+
+struct LogDay: Identifiable {
+    /// Not simply the id of a line: SwiftUI leaves out that line then. The oldest one, because new
+    /// ones come above it.
+    struct ID: Hashable { var oldest: LogEntry.ID }
+
+    var id: ID { ID(oldest: entries[entries.count - 1].id) }
+    var title: String
+    var entries: [LogEntry]
+
+    static func days(_ activity: [Activity], calendar: Calendar = .current) -> [LogDay] {
+        var days: [LogDay] = [], seen: [Date: Int] = [:]
+        for a in activity {
+            let entry = LogEntry(id: .init(started: a.started, number: seen[a.started, default: 0]), activity: a)
+            seen[a.started, default: 0] += 1
+            if let last = days.last?.entries.last, calendar.isDate(last.activity.finished, inSameDayAs: a.finished) {
+                days[days.count - 1].entries.append(entry)
+            } else {
+                days.append(LogDay(title: Format.day(a.finished), entries: [entry]))
+            }
+        }
+        return days
+    }
+}
+
+private struct LogRow: View {
+    var entry: LogEntry
+    @Binding var isOpen: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button { isOpen.toggle() } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary).rotationEffect(.degrees(isOpen ? 90 : 0))
+                    StatusIcon(activity: entry.activity).frame(width: 20)
+                    Text(Format.time(entry.activity.finished)).monospacedDigit().foregroundStyle(.secondary).frame(minWidth: 42, alignment: .leading)
+                    Text(entry.summary).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                    if let r = entry.activity.run {
+                        if r.bytesStored > 0 { Text(Format.compressed(r.bytesRead, to: r.bytesStored)).monospacedDigit().foregroundStyle(.secondary).fixedSize() }
+                        Text(Format.duration(entry.duration)).monospacedDigit().foregroundStyle(.secondary).fixedSize().frame(minWidth: 95, alignment: .trailing)
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(isOpen ? "Open" : "Closed")
+            if isOpen { LogDetails(entry: entry).padding(EdgeInsets(top: 2, leading: 60, bottom: 14, trailing: 18)) }
+        }
+    }
+}
+
+private struct LogDetails: View {
+    var entry: LogEntry
+
+    var body: some View {
+        let a = entry.activity
+        VStack(alignment: .leading, spacing: 10) {
+            if let error = a.error, !a.cancelled { Text(error).textSelection(.enabled) }
+            if let r = a.run {
+                Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 5) {
+                    row("New files", r.newFiles.formatted(), "Read", Format.size(r.bytesRead))
+                    row("Changed files", r.changedFiles.formatted(), "Compressed to", Format.compressed(r.bytesRead, to: r.bytesStored))
+                    row("Deleted files", r.removedFiles.formatted(), "Duration", Format.duration(entry.duration))
+                    row("Files in total", "\(r.totalFiles.formatted()) (\(Format.size(r.totalBytes)))", "Speed", Format.speed(r.bytesRead, entry.duration))
+                }
+                .help("“Compressed to” is what this backup added to the drive. What was there already isn't stored again.")
+            }
+            if a.offline == true { Text("The drive wasn't there. What is new is kept on this Mac, and copied when the drive is back.") }
+            if let n = a.waitingFiles { Text("\(Format.count(n, "file")) didn't fit on this Mac and \(n == 1 ? "waits" : "wait") for the drive.") }
+            ForEach(Array(a.warnings.enumerated()), id: \.offset) { Label($0.element, systemImage: "exclamationmark.triangle").textSelection(.enabled) }
+        }
+        .font(.callout)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func row(_ a: String, _ aValue: String, _ b: String, _ bValue: String) -> some View {
+        GridRow {
+            Text(a).foregroundStyle(.secondary)
+            Text(aValue).monospacedDigit().padding(.trailing, 40)
+            Text(b).foregroundStyle(.secondary)
+            Text(bValue).monospacedDigit()
+        }
+    }
+}

@@ -100,15 +100,18 @@ enum Format {
         return [checked, "\(size(r.bytesRead)) compressed to \(compressed(r.bytesRead, to: r.bytesStored))"]
     }
 
-    private static let relative: DateFormatter = {
+    private static func formatter(_ date: DateFormatter.Style, _ time: DateFormatter.Style) -> DateFormatter {
         let f = DateFormatter()
-        f.dateStyle = .medium
-        f.timeStyle = .short
+        f.dateStyle = date
+        f.timeStyle = time
         f.doesRelativeDateFormatting = true
         return f
-    }()
+    }
+    private static let both = formatter(.medium, .short), onlyDay = formatter(.full, .none), onlyTime = formatter(.none, .short)
 
-    static func date(_ date: Date) -> String { relative.string(from: date) }
+    static func date(_ date: Date) -> String { both.string(from: date) }
+    static func day(_ date: Date) -> String { onlyDay.string(from: date) }
+    static func time(_ date: Date) -> String { onlyTime.string(from: date) }
 
     static func duration(_ seconds: TimeInterval) -> String {
         if seconds < 1 { return "less than 1s" }
@@ -117,7 +120,7 @@ enum Format {
 
     static func speed(_ bytes: Int64, _ seconds: TimeInterval) -> String {
         guard seconds >= 0.5, bytes > 0 else { return "–" }
-        return "\((Double(bytes) * 8 / 1e6 / seconds).formatted(.number.precision(.fractionLength(0)))) Mbps"
+        return size(Int64(Double(bytes) / seconds)) + "/s"
     }
 
     static func count(_ n: Int, _ one: String, _ many: String? = nil) -> String { "\(n.formatted()) \(n == 1 ? one : many ?? one + "s")" }

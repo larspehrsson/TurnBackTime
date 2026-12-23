@@ -330,6 +330,44 @@ final class AppTests: XCTestCase {
         }
     }
 
+    @MainActor func testLog() throws {
+        let noon = Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: Date())!
+        func entry(_ hoursAgo: Double, _ change: (inout Activity) -> Void = { _ in }) -> Activity {
+            let finished = noon - hoursAgo * 3600
+            var a = Activity(started: finished - 60, finished: finished, run: RunInfo(id: 1, started: finished - 60, finished: finished, complete: true))
+            change(&a)
+            return a
+        }
+        func failed(_ text: String, _ cause: Activity.Cause? = nil) -> (inout Activity) -> Void { { ($0.run, $0.error, $0.cause) = (nil, text, cause) } }
+        let all = [
+            entry(0) { ($0.run!.newFiles, $0.run!.changedFiles, $0.run!.removedFiles) = (1234, 1, 2) },
+            entry(1), entry(1),  // the same time twice
+            entry(2) { $0.run!.changedFiles = 3; $0.offline = true; $0.warnings = ["a", "b"]; $0.waitingFiles = 1 },
+            entry(24, failed("It broke\nbadly")), entry(25, failed("away", .unreachable)), entry(26, failed("busy", .busy)),
+            entry(49) { $0.cancelled = true; $0.error = "Stopped"; $0.run = nil }, entry(50) { $0.run = nil },
+        ]
+        let days = LogDay.days(all)
+        XCTAssertEqual(days.map(\.entries.count), [4, 3, 2])
+        XCTAssertEqual(days[0].title, Format.day(Date()))
+        XCTAssertEqual(days.flatMap(\.entries).map(\.summary), [
+            "\(1234.formatted()) new, 1 changed, 2 deleted", "Nothing new", "Nothing new", "3 changed, kept on this Mac, 2 warnings",
+            "It broke", "Waiting for the drive", "Waiting for another computer", "Stopped", "Backed up",
+        ])
+        let ids = days.flatMap(\.entries).map(\.id)
+        XCTAssertEqual(Set(ids.map(AnyHashable.init) + days.map { AnyHashable($0.id) }).count, all.count + days.count, "days and lines too")
+        // A new line on top changes nothing about the others.
+        XCTAssertEqual(LogDay.days([entry(-1)] + all).flatMap(\.entries).dropFirst().map(\.id), ids)
+        XCTAssertEqual(LogDay.days([entry(-1)] + all).map(\.id), days.map(\.id))
+
+        let model = try makeBackup()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = NSHostingView(rootView: LogTab(backup: model, open: Set(LogDay.days(model.activity).flatMap(\.entries).map(\.id))))
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.contentView?.display()
+    }
+
     func testCompressedSize() {
         XCTAssertEqual(Format.compressed(1_414_860_909, to: 1_278_471_111), "\(Format.size(1_278_471_111)) (−10%)")
         XCTAssertEqual(Format.compressed(1_000_000_000, to: 1000), "\(Format.size(1000)) (−99%)")
@@ -385,14 +423,11 @@ final class AppTests: XCTestCase {
         try draw("network-problem", NetworkSheet(done: { _ in }, address: "nas/storage/turnbacktime",
                                                  problem: "This Mac is already connected to nas/storage as “lars”. Use that user name, or eject it in Finder first"))
         try draw("updates", UpdateSettings())
-        var run = RunInfo(id: 1, started: Date() - 16, finished: Date(), complete: true)
-        (run.newFiles, run.bytesRead, run.bytesStored, run.totalBytes) = (123_553, 141_486_090_900, 127_847_111_100, 141_486_090_900)
         var report = BackupReport()
-        (report.newFiles, report.bytesRead, report.bytesStored) = (123_553, run.bytesRead, run.bytesStored)
+        (report.newFiles, report.bytesRead, report.bytesStored) = (123_553, 141_486_090_900, 127_847_111_100)
         let parts = Format.progress(report) + ["1h 6m 40s"]
         let texts = ["Backing up: " + parts.joined(separator: ", "), "Backing up: " + parts.suffix(2).joined(separator: ", ")]
         for width in [620, 500, 400] as [CGFloat] { try draw("progress-\(Int(width))", FittingText(texts: texts).padding(8).frame(width: width)) }
-        try draw("activity-large", ActivityCard(activity: Activity(started: Date() - 4000, finished: Date(), run: run)).padding(20).frame(width: 800))
         _ = try Repository.create(BackupConfig(name: "Empty", destination: root + "/share/Empty.turnbacktime", sources: [source]), password: nil, home: model.home)
         let empty = try BackupModel(name: "Empty", home: model.home)
         let saved = UserDefaults.standard.string(forKey: "tab")
@@ -402,6 +437,26 @@ final class AppTests: XCTestCase {
             try draw("empty-\(tab)", BackupView(backup: empty).frame(width: 800, height: 560))
             try draw("full-\(tab)", BackupView(backup: model).frame(width: 800, height: 560))
         }
+        let log = try BackupModel(name: "Empty", home: model.home)
+        for (n, (hours, change)) in ([
+            (3, { ($0.run!.newFiles, $0.run!.changedFiles, $0.run!.bytesRead, $0.run!.bytesStored) = (12, 4, 81_000_000, 23_000_000) }),
+            (4, { _ in }),
+            (5, { ($0.run!.newFiles, $0.offline, $0.run!.bytesRead, $0.run!.bytesStored) = (2, true, 9_100_000, 9_000_000) }),
+            (26, { ($0.run, $0.error) = (nil, "The disk is full. Make room on nas/storage, or clean up old versions of this backup, and then try it again") }),
+            (28, { $0.run!.changedFiles = 1; $0.run!.bytesRead = 700_000; $0.run!.bytesStored = 120_000; $0.warnings = ["Can't read ~/Documents/secret.txt: Permission denied"] }),
+            (52, { ($0.run!.newFiles, $0.run!.bytesRead, $0.run!.bytesStored, $0.started) = (123_553, 141_486_090_900, 127_847_111_100, $0.finished - 4000) }),
+        ] as [(Double, (inout Activity) -> Void)]).enumerated() {
+            let finished = Date() - hours * 3600
+            var run = RunInfo(id: Int64(100 + n), started: finished - 16, finished: finished, complete: true)
+            (run.totalFiles, run.totalBytes) = (123_569, 141_567_000_000)
+            var a = Activity(started: finished - 16, finished: finished, run: run)
+            change(&a)
+            model.home.add(a, to: "Empty")
+        }
+        log.refresh()
+        let lines = LogDay.days(log.activity).flatMap(\.entries)
+        try draw("log", LogTab(backup: log).frame(width: 800, height: 460))
+        try draw("log-open", LogTab(backup: log, open: [lines[0].id, lines[3].id, lines[4].id]).frame(width: 640, height: 640))
         try draw("versions", VersionsSheet(backup: model, path: source + "/folder/file.txt"))
         try draw("settings-exclusions-before", SettingsSheet(backup: model, page: .exclusions))
         var filled = model.config
@@ -432,7 +487,7 @@ final class AppTests: XCTestCase {
         model.checkDrive()
         wait("looked") { model.isAway != nil }
         try draw("offline-versions", VersionsSheet(backup: model, path: source + "/folder/file.txt"))
-        for tab in ["Backup", "Activity"] {
+        for tab in ["Backup", "Log"] {
             UserDefaults.standard.set(tab, forKey: "tab")
             try draw("offline-\(tab)", BackupView(backup: model).frame(width: 800, height: 800))
         }
