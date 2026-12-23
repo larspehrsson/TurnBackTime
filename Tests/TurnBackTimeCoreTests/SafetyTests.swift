@@ -348,6 +348,24 @@ final class SafetyTests: XCTestCase {
 
     /// Random changes, failures, cleanups and new Macs. Every version must always hold
     /// exactly what the file held when it was backed up.
+    /// The first backup stopped before anything was finished, and then the Mac is replaced. That
+    /// isn't an empty backup: it could also be a damaged one, so what is there must stay.
+    func testNothingFinishedYet() throws {
+        let s = try Sandbox()
+        try s.write("a", random(2_000_000))
+        let repo = try s.create()
+        repo.failAfterBytes = 1_000_000
+        XCTAssertThrowsError(try Backup.run(repo))
+        repo.endWriting()
+        let files = try s.dataFiles()
+        XCTAssertEqual(files.count, 1)
+        try forgetMac(s)
+        unlink(s.destination + "/lock")
+        XCTAssertThrowsError(try s.connect()) { XCTAssertTrue("\($0)".contains("No finished backup"), "\($0)") }
+        XCTAssertEqual(try s.dataFiles(), files)
+        XCTAssertFalse(Disk.exists(s.home.configPath("Test")))
+    }
+
     func testRandomHistory() throws {
         rounds(6) { round in
             let s = try Sandbox()
@@ -374,7 +392,8 @@ final class SafetyTests: XCTestCase {
                     if Bool.random() { _ = try? Backup.run(repo) } else { _ = try? repo.cleanup(minimumWaste: 0, now: Date() + 31 * 86400) }
                     repo.endWriting()
                 }
-                if Int.random(in: 0..<6) == 0 {
+                // Not before there is something to load, see testNothingFinishedYet.
+                if Int.random(in: 0..<6) == 0, try s.open().catalog.head().sequence > 0 {
                     try self.forgetMac(s)
                     unlink(s.destination + "/lock")
                     if Bool.random() { unlink(s.destination + "/catalog") }
