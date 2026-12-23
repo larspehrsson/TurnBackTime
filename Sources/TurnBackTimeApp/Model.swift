@@ -51,12 +51,15 @@ final class AppModel: ObservableObject {
         driveTimer?.invalidate()
         network.cancel()
         observers.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
+        active.map(NotificationCenter.default.removeObserver)
     }
 
     private var timer: Timer?
     private var driveTimer: Timer?
     private let network = NWPathMonitor()
     private var observers: [NSObjectProtocol] = []
+    private var active: NSObjectProtocol?
+    @Published private(set) var blocked = Blocked()
 
     /// Finishes backups that were made without the drive, soon after it is back.
     private func watchForDrives() {
@@ -69,16 +72,24 @@ final class AppModel: ObservableObject {
         observers = [NSWorkspace.didMountNotification, NSWorkspace.didWakeNotification].map {
             NSWorkspace.shared.notificationCenter.addObserver(forName: $0, object: nil, queue: .main) { _ in look(3) }
         }
+        active = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.lookForBlocks() }
         // For a drive that was switched off, which macOS doesn't tell about.
         driveTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in look(0) }
     }
 
     /// Makes macOS run the schedule, or stop doing that, after a change in the settings.
     func updateAgent() {
-        do { try ScheduleAgent.update(home, needed: backups.contains { $0.config.schedule != nil }) } catch {
-            message = Message(title: "The schedule can't be turned on", text: "macOS says: \(error.localizedDescription)\n\nMoving TurnBackTime to the Applications folder may help.")
+        do { try ScheduleAgent.update(home, needed: backups.contains { $0.config.needsAgent }) { [weak self] in self?.lookForBlocks() } } catch {
+            // Without a schedule, it is only about reminders. The Backup tab says that they don't work.
+            if backups.contains(where: { $0.config.schedule != nil }) {
+                message = Message(title: "The schedule can't be turned on", text: "macOS says: \(error.localizedDescription)\n\nMoving TurnBackTime to the Applications folder may help.")
+            }
         }
+        lookForBlocks()
     }
+
+    /// Again whenever the user comes back to the app, maybe from the settings.
+    func lookForBlocks() { Blocked.look(home) { if self.blocked != $0 { self.blocked = $0 } } }
 
     func reload(select name: String? = nil) {
         backups = home.names().compactMap { name in
@@ -154,6 +165,8 @@ final class BackupModel: ObservableObject, Identifiable {
     private(set) var browsed: Repository
     /// The other computers in this backup.
     @Published private(set) var others: [Computer] = []
+    /// When each of them last made a complete backup, as far as this Mac knows.
+    @Published private(set) var othersLastRun: [Int64: Date] = [:]
     /// Whose files the Recovery tab shows. Nil for this Mac.
     @Published var viewing: Int64? { didSet { if viewing != oldValue { browse(); generation += 1 } } }
     @Published private(set) var browsedRuns: [RunInfo] = []
@@ -186,6 +199,14 @@ final class BackupModel: ObservableObject, Identifiable {
     private var stamp: Int64 = 0
     var isEncrypted: Bool { repo.isEncrypted }
     var lastSuccess: Activity? { activity.first { $0.error == nil } }
+
+    /// What is wrong when there was no complete backup for too long.
+    func lateness(_ now: Date = Date()) -> String? {
+        guard let days = config.daysLate(since: home.lastOnTheDrive(name, activity), now) else { return nil }
+        let time = Format.count(days, "day")
+        guard let last = lastSuccess else { return "Not backed up yet, for \(time)" }
+        return last.offline == true ? "Nothing copied to the drive for \(time)" : "Not backed up for \(time)"
+    }
 
     init(name: String, home: Home) throws {
         self.name = name
@@ -280,6 +301,7 @@ final class BackupModel: ObservableObject, Identifiable {
         runs = (try? repo.completeRuns()) ?? []
         summary = try? repo.summary()
         others = (try? repo.others()) ?? []
+        othersLastRun = Dictionary(uniqueKeysWithValues: ((try? repo.othersLastRun()) ?? []).map { ($0.computer.id, $0.last) })
         if let viewing, !others.contains(where: { $0.id == viewing }) { self.viewing = nil }
         browse()
         generation += 1
@@ -337,6 +359,18 @@ final class BackupModel: ObservableObject, Identifiable {
         guard let new = config.including(folders) else { throw BackupError("That didn't include everything. Use Choose Folders instead") }
         try save(new)
         if isBusy { isAnotherWaiting = true } else { backUp() }
+    }
+
+    /// Files that can't be read anyway, after a yes, so that the warnings about them stop.
+    func leaveOut(_ paths: [String]) {
+        let alert = NSAlert()
+        alert.messageText = paths.count == 1 ? "Leave out “\((paths[0] as NSString).lastPathComponent)” from now on?" : "Leave out these \(paths.count.formatted()) items from now on?"
+        alert.informativeText = paths.prefix(8).map(OverviewTab.short).joined(separator: "\n") + (paths.count > 8 ? "\nand \((paths.count - 8).formatted()) more" : "")
+            + "\n\nmacOS doesn't let TurnBackTime read \(paths.count == 1 ? "it" : "them"). What was backed up earlier is kept like deleted files. Tick \(paths.count == 1 ? "it" : "them") under Choose Folders to change this."
+        alert.addButton(withTitle: "Leave Out")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        do { try save(config.leavingOut(paths)) } catch { message = Message(title: "The settings couldn't be saved", text: "\(error)") }
     }
 
     private func show(_ work: Work) { DispatchQueue.main.async { if self.isBusy { self.work = work } } }

@@ -29,6 +29,13 @@ extension BackupConfig {
         return .included
     }
 
+    /// These settings without some files and folders in the sources.
+    public func leavingOut(_ paths: [String]) -> BackupConfig {
+        var new = self
+        new.excludedPaths = Set(excludedPaths.filter { old in !paths.contains { old.hasPrefix($0 + "/") } } + paths).sorted()
+        return new
+    }
+
     /// These settings with some folders ticked as well. Nil when that isn't enough to include them,
     /// because of an exclusion for example.
     public func including(_ folders: [String]) -> BackupConfig? {

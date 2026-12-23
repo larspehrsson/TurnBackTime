@@ -2,8 +2,14 @@ import SwiftUI
 import TurnBackTimeCore
 
 struct SchedulePage: View {
-    var home: Home
-    @Binding var schedule: Schedule?
+    @Binding var config: BackupConfig
+    var isShared = false
+    @EnvironmentObject private var model: AppModel
+
+    private var schedule: Schedule? {
+        get { config.schedule }
+        nonmutating set { config.schedule = newValue }
+    }
 
     /// What the page shows while the schedule is off, so that turning it on again keeps it.
     private var shown: Binding<Schedule> { Binding(get: { schedule ?? Schedule() }, set: { schedule = $0 }) }
@@ -61,8 +67,8 @@ struct SchedulePage: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            if config.needsAgent, model.blocked != Blocked() { BlockedSection(blocked: model.blocked, hasSchedule: schedule != nil) }
             if schedule != nil {
-                ScheduleProblem(home: home)
                 Section {
                     Toggle("Don't start on battery power", isOn: shown.onlyOnPower)
                 }
@@ -74,6 +80,13 @@ struct SchedulePage: View {
                 } header: { Text("If a backup fails") } footer: {
                     Text("You get a notification when it stops trying.").foregroundStyle(.secondary)
                 }
+            }
+            Section {
+                Toggle("When there is no complete backup", isOn: Binding(get: { config.remindDays > 0 }, set: { config.remindDays = $0 ? 3 : 0 }))
+                if config.remindDays > 0 { NumberField(title: "After", unit: "day", value: $config.remindDays, range: 1...365) }
+                if isShared && schedule != nil { Toggle("When another computer has made none for a week", isOn: $config.watchOthers) }
+            } header: { Text("Remind me") } footer: {
+                Text("You get a notification once a day until it is solved.").foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
@@ -112,17 +125,30 @@ struct SchedulePage: View {
     }
 }
 
-/// Shown when macOS doesn't let the schedule run.
-struct ScheduleProblem: View {
-    var home: Home
+/// Shown when macOS doesn't let us run by ourselves, or say anything.
+struct BlockedSection: View {
+    var blocked: Blocked
+    var hasSchedule: Bool
 
     var body: some View {
-        if ScheduleAgent.applies(to: home), ScheduleAgent.state == .needsApproval {
-            LabeledContent {
-                Button("Open System Settings") { ScheduleAgent.openSettings() }
-            } label: {
-                Label("Turned off in System Settings, under Login Items", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        Section {
+            if blocked.background {
+                row(hasSchedule ? "The schedule doesn't run" : "Reminders don't work", "TurnBackTime isn't allowed in the background. Turn it on under Login Items & Extensions.", ScheduleAgent.openSettings)
             }
+            if blocked.notifications {
+                row("You won't hear about problems", "Notifications of TurnBackTime are turned off.", ScheduleAgent.openNotificationSettings)
+            }
+        }
+    }
+
+    private func row(_ title: String, _ text: String, _ open: @escaping () -> Void) -> some View {
+        LabeledContent {
+            Button("Open System Settings", action: open).fixedSize()
+        } label: {
+            Label {
+                Text(title)
+                Text(text).font(.callout).foregroundStyle(.secondary)
+            } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
         }
     }
 }

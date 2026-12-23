@@ -751,7 +751,7 @@ public final class Backup {
         var now = stat()
         let isMixed = lstat(file.path, &now) == 0 && (now.modified != file.info.modified || now.st_size != file.info.st_size || file.size != file.info.st_size)
         if isMixed {
-            warn("\(file.path) changed while it was being backed up. The next backup will read it again")
+            warn(file.path + Self.readsAgain)
         }
         let metadata = try file.metadata.map { try store([$0])[0] }
         let isNew = try save(file.path, node: file.node, previous: file.previous, kind: .file, info: file.info, size: file.size,

@@ -775,6 +775,42 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(Change(id: 1, path: "/u/b/2", kind: .renamed, size: 1, from: "/u/a/1").explanation, "Renamed from /u/a/1")
     }
 
+    @MainActor func testLateBackups() throws {
+        let model = try makeBackup()
+        XCTAssertNil(model.lateness())
+        func day(_ n: Double) -> Date { Date() + n * 86400 }
+        XCTAssertNil(model.lateness(day(2.9)))
+        XCTAssertEqual(model.lateness(day(4.1)), "Not backed up for 4 days")
+        rename(root + "/share", root + "/unplugged")
+        try write("file.txt", "without the drive")
+        model.backUp()
+        wait("backup") { !model.isBusy }
+        XCTAssertEqual(model.lateness(day(3.1)), "Nothing copied to the drive for 3 days")
+        rename(root + "/unplugged", root + "/share")
+        var config = model.config
+        config.remindDays = 0
+        XCTAssertFalse(config.needsAgent)
+        try model.save(config)
+        XCTAssertNil(model.lateness(day(50)))
+
+        _ = try addAnother(to: model)
+        model.refresh()
+        let other = try XCTUnwrap(model.others.first), last = try XCTUnwrap(model.othersLastRun[other.id])
+        XCTAssertNil(other.daysLate(since: last, last + 6 * 86400))
+        XCTAssertEqual(other.daysLate(since: last, last + 8 * 86400), 8)
+        XCTAssertEqual(Blocked(), Blocked(background: false, notifications: false), "tests never ask macOS")
+        var answered = false
+        Blocked.look(model.home) { _ in answered = true }
+        RunLoop.main.run(until: Date() + 0.2)
+        XCTAssertFalse(answered)
+    }
+
+    func testLeavingOut() {
+        var c = BackupConfig(name: "a", destination: "/b", sources: ["/s"], excludedPaths: ["/s/x/1", "/s/x1", "/s/y"])
+        c = c.leavingOut(["/s/x", "/s/z", "/s/y"])
+        XCTAssertEqual(c.excludedPaths, ["/s/x", "/s/x1", "/s/y", "/s/z"])
+    }
+
     @MainActor func testLog() throws {
         let noon = Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: Date())!
         func entry(_ hoursAgo: Double, _ change: (inout Activity) -> Void = { _ in }) -> Activity {
@@ -946,7 +982,9 @@ final class AppTests: XCTestCase {
         }
         try draw("add", AddBackupSheet())
         try draw("network", NetworkSheet { _ in })
-        try draw("schedule-hours", SchedulePage(home: model.home, schedule: .constant(SchedulePage.choosing(.hours, nil))).frame(width: 560, height: 480))
+        var hours = model.config
+        hours.schedule = SchedulePage.choosing(.hours, nil)
+        try draw("schedule-hours", SchedulePage(config: .constant(hours), isShared: true).frame(width: 560, height: 480))
         let share = NetworkShare(host: "nas", share: "storage", user: "lars", path: "turnbacktime")
         try draw("network-missing", NetworkSheet(done: { _ in }, address: "nas/storage/turnbacktime", missing: NetworkLogin(share: share, password: "", tested: true, point: "")))
         try draw("network-problem", NetworkSheet(done: { _ in }, address: "nas/storage/turnbacktime",

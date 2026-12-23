@@ -113,7 +113,7 @@ private struct LogRow: View {
 }
 
 private struct LogDetails: View {
-    var backup: BackupModel
+    @ObservedObject var backup: BackupModel
     var entry: LogEntry
     @State private var showsFiles = false
 
@@ -145,10 +145,16 @@ private struct LogDetails: View {
             if a.offline == true { Text("The drive wasn't there. What is new is kept on this Mac, and copied when the drive is back.") }
             if let n = a.waitingFiles { Text("\(Format.count(n, "file")) didn't fit on this Mac and \(n == 1 ? "waits" : "wait") for the drive.") }
             ForEach(Array(a.warnings.enumerated()), id: \.offset) { Label($0.element, systemImage: "exclamationmark.triangle").textSelection(.enabled) }
+            if !notAllowed.isEmpty {
+                Button("Leave These Out…") { backup.leaveOut(notAllowed) }.disabled(backup.isBusy)
+                    .help("Don't back up what macOS doesn't let TurnBackTime read, so that the warnings stop")
+            }
         }
         .font(.callout)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+
+    private var notAllowed: [String] { Backup.notAllowed(in: entry.activity.warnings, backup.config) }
 
     private func row(_ a: String, _ aValue: String, _ b: String, _ bValue: String) -> some View {
         GridRow {

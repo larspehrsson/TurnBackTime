@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import ServiceManagement
 import TurnBackTimeCore
 import UserNotifications
@@ -16,8 +16,12 @@ enum ScheduledRun {
             return source
         }
         let program = Bundle.main.executablePath ?? "", original = inode(program)
-        let failures = Scheduler.run(outdated: { inode(program) != original }, cancelled: { reason.value })
-        withExtendedLifetime(sources) { for f in failures { notify(f) } }
+        var solved: [String] = []
+        let notices = Scheduler.run(outdated: { inode(program) != original }, cancelled: { reason.value }, solved: { solved += $0 })
+        withExtendedLifetime(sources) {
+            if !solved.isEmpty { takeBack(solved) }
+            for n in notices { notify(n) }
+        }
         exit(0)
     }
 
@@ -27,12 +31,20 @@ enum ScheduledRun {
         return stat(path, &s) == 0 ? s.st_ino : nil
     }
 
-    private static func notify(_ failure: Scheduler.Failure) {
+    private static func notify(_ notice: Notice) {
         let content = UNMutableNotificationContent()
-        content.title = failure.title
-        content.body = failure.message
+        content.title = notice.title
+        content.body = notice.message
         let done = DispatchSemaphore(value: 0)
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: failure.backup, content: content, trigger: nil)) { _ in done.signal() }
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: notice.id, content: content, trigger: nil)) { _ in done.signal() }
+        _ = done.wait(timeout: .now() + 5)
+    }
+
+    private static func takeBack(_ ids: [String]) {
+        let center = UNUserNotificationCenter.current(), done = DispatchSemaphore(value: 0)
+        center.removeDeliveredNotifications(withIdentifiers: ids)
+        // That doesn't say when it is done, and this process ends soon. The answer to this comes after it.
+        center.getDeliveredNotifications { _ in done.signal() }
         _ = done.wait(timeout: .now() + 5)
     }
 
@@ -62,17 +74,36 @@ enum ScheduleAgent {
         }
     }
 
-    /// Turned on while any backup has a schedule.
-    static func update(_ home: Home, needed: Bool) throws {
+    /// Turned on while any backup has a schedule, or reminds the user when there is none.
+    static func update(_ home: Home, needed: Bool, answered: @escaping () -> Void = {}) throws {
         guard applies(to: home) else { return }
         if needed {
             if state == .off { try service.register() }
-            // Failures of a scheduled backup would otherwise go unseen.
-            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+            // Problems would otherwise go unseen.
+            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in DispatchQueue.main.async(execute: answered) }
         } else if state != .off {
             try service.unregister()
         }
     }
 
     static func openSettings() { SMAppService.openSystemSettingsLoginItems() }
+
+    static func openNotificationSettings() {
+        let id = Bundle.main.bundleIdentifier ?? ""
+        URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(id)").map { _ = NSWorkspace.shared.open($0) }
+    }
+}
+
+/// What macOS has turned off, so that the user wouldn't hear about problems.
+struct Blocked: Equatable {
+    var background = false
+    var notifications = false
+
+    static func look(_ home: Home, then: @escaping (Blocked) -> Void) {
+        guard ScheduleAgent.applies(to: home) else { return }
+        UNUserNotificationCenter.current().getNotificationSettings { s in
+            let off = s.authorizationStatus == .denied || s.authorizationStatus == .notDetermined || (s.alertSetting == .disabled && s.notificationCenterSetting == .disabled)
+            DispatchQueue.main.async { then(Blocked(background: ScheduleAgent.state != .on, notifications: off)) }
+        }
+    }
 }

@@ -12,6 +12,7 @@ struct OverviewTab: View {
 
     var body: some View {
         Form {
+            if backup.config.needsAgent, model.blocked != Blocked() { BlockedSection(blocked: model.blocked, hasSchedule: backup.config.schedule != nil) }
             Section {
                 WhatList(lines: lines, open: $open)
                 LabeledContent("Symbolic links", value: backup.config.followLinks ? "Followed" : "Not followed")
@@ -27,7 +28,6 @@ struct OverviewTab: View {
                 LabeledContent("Schedule") { Text(backup.config.schedule.map(SchedulePage.describe) ?? "Only when you start it") }
                 if let next = backup.config.schedule?.next(after: Date()) {
                     LabeledContent("Next backup", value: Format.date(next))
-                    ScheduleProblem(home: backup.home)
                 }
                 Button("Schedule…") { editing = .schedule }
             }
@@ -36,10 +36,10 @@ struct OverviewTab: View {
                 LabeledContent("Encryption") {
                     Label(backup.isEncrypted ? "Encrypted" : "Not encrypted", systemImage: backup.isEncrypted ? "lock.fill" : "lock.open")
                 }
-                if !backup.others.isEmpty { LabeledContent("Shared with", value: backup.others.map(\.name).joined(separator: ", ")) }
+                ForEach(backup.others, id: \.id) { c in LabeledContent(c.id == backup.others[0].id ? "Shared with" : "") { other(c) } }
                 if let s = backup.summary, s.waiting > 0 {
                     LabeledContent("Waiting on this Mac") {
-                        Label(Format.size(s.waiting) + (s.waitingSince.map { ", since \(Format.date($0).replacingOccurrences(of: "Today", with: "today").replacingOccurrences(of: "Yesterday", with: "yesterday"))" } ?? ""), systemImage: "laptopcomputer")
+                        Label(Format.size(s.waiting) + (s.waitingSince.map { ", since \(Format.dateInText($0))" } ?? ""), systemImage: "laptopcomputer")
                     }
                     if backup.share != nil, !backup.hasLogin {
                         Text("TurnBackTime can't connect to the drive by itself, because no login is saved. Connect to it in Finder, or save a login under “Connection…”.")
@@ -77,6 +77,15 @@ struct OverviewTab: View {
             lines = WhatList.lines(backup, sizes, open)
         }
         .sheet(item: $editing) { SettingsSheet(backup: backup, page: $0) }
+    }
+
+    private func other(_ c: Computer) -> some View {
+        let last = backup.othersLastRun[c.id], isLate = last.flatMap { c.daysLate(since: $0) } != nil
+        return HStack(spacing: 5) {
+            if isLate { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+            Text(c.name + (last.map { ", last backup \(Format.dateInText($0))" } ?? ", no backup yet"))
+        }
+        .help("As of this Mac's own last backup")
     }
 
     private var leftOut: String {
@@ -129,7 +138,7 @@ struct SettingsSheet: View {
                 Group {
                     switch page ?? .folders {
                     case .folders: FolderPicker(selection: $folders, followLinks: $config.followLinks, config: rules).padding(16)
-                    case .schedule: SchedulePage(home: backup.home, schedule: $config.schedule)
+                    case .schedule: SchedulePage(config: $config, isShared: !backup.others.isEmpty)
                     case .exclusions: ExclusionsPage(config: $config, patterns: $patterns)
                     case .cleanup: CleanupPage(backup: backup, config: $config)
                     case .connection: ConnectionPage(backup: backup, config: $config)

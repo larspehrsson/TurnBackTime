@@ -22,6 +22,18 @@ because the Mac was asleep or the network drive wasn't there, is made up for as 
 System Settings under Login Items & Extensions, where it can be switched off. Keep the app in the Applications folder:
 if it is moved or deleted, the schedule stops until the app is opened again.
 
+You get a notification when something needs your attention, and otherwise hear nothing:
+
+- There was no complete backup on the drive for 3 days, whatever the reason: the drive is away, it keeps failing, or nobody
+  started it. This comes once a day until it is solved. With a weekly or monthly schedule, only after one was missed.
+- A scheduled backup failed, also after trying again.
+- A scheduled backup couldn't read something that it could read before. In the Log, "Leave These Out…" leaves out what macOS doesn't let
+  it read.
+- Another computer in the same backup hasn't made one for a week.
+
+Change this under "Remind me" in "Schedule…". For this, macOS starts TurnBackTime every five minutes without a schedule too. The
+Backup tab says so when notifications or the background are turned off in System Settings.
+
 ### Without the network drive
 
 When the drive isn't there, backups go on: what is new is kept on this Mac, compressed and encrypted as it will be on
@@ -122,6 +134,8 @@ computer in the same backup with `--computer <name>`.
   in its own place. Not followed: links to a folder they are in themselves, to network drives, to parts of macOS, and to
   anything you leave out.
 - `schedule`: when it runs by itself. Better changed in the app, which also tells macOS.
+- `remindDays`: after how many days without a complete backup you get a reminder. 0 is never.
+- `watchOthers`: whether to say so when another computer in this backup hasn't made one for a week.
 - `offline`, `offlineLimit`: whether to back up to this Mac while the drive isn't there, and how many GB that may use.
 - `share`: the network drive to connect to. Its password is in the Keychain, not here.
 - `keepVersions`, `keepDays`: an old version is deleted only when there are `keepVersions` newer or equal

@@ -174,10 +174,16 @@ struct BottomBar: View {
                     FittingText(texts: describe(work))
                 }
                 .layoutPriority(1)
-            } else if let last = backup.lastSuccess {
-                Text("Last backup: \(Format.date(last.finished))" + (last.offline == true ? ", on this Mac until the drive is back" : "")).foregroundStyle(.secondary)
             } else {
-                Text("Not backed up yet").foregroundStyle(.secondary)
+                TimelineView(.periodic(from: .now, by: 60)) { _ in
+                    if let late = backup.lateness() {
+                        Label(late, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).lineLimit(1)
+                    } else if let last = backup.lastSuccess {
+                        Text("Last backup: \(Format.date(last.finished))" + (last.offline == true ? ", on this Mac until the drive is back" : "")).foregroundStyle(.secondary)
+                    } else {
+                        Text("Not backed up yet").foregroundStyle(.secondary)
+                    }
+                }
             }
             Spacer()
             Button(details ? "Hide Details" : "Show Details") { details.toggle() }.buttonStyle(.link).fixedSize()

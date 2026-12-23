@@ -96,12 +96,6 @@ public struct Schedule: Codable, Equatable {
 
 /// Runs what is due. macOS starts this every five minutes; most of the time there is nothing to do.
 public enum Scheduler {
-    public struct Failure {
-        public var backup: String
-        public var title: String
-        public var message: String
-    }
-
     /// Whether the app should finish this backup as soon as the drive is back, because it was made
     /// without the drive and has no schedule. With one, `run` does that.
     public static func isLeftToTheApp(_ config: BackupConfig, home: Home, now: Date = Date()) -> Bool {
@@ -111,55 +105,68 @@ public enum Scheduler {
     /// `cancelled` tells whether to stop, and why. `outdated` tells that the app was replaced by an
     /// update since this process started. macOS then no longer gives it the keys, so the next backup
     /// is left to the new version, which starts within five minutes. One that runs already has them.
-    /// Returns failures that the user should hear about.
+    /// Returns what the user should hear about. `solved` gets the ids of what isn't true any more.
     public static func run(home: Home = Home(), now: () -> Date = Date.init, onBattery: Bool = isOnBattery, outdated: () -> Bool = { false },
-                           cancelled: @escaping () -> Activity.Cause? = { nil }) -> [Failure] {
-        var failures: [Failure] = []
+                           cancelled: @escaping () -> Activity.Cause? = { nil }, solved: ([String]) -> Void = { _ in }) -> [Notice] {
+        var notices: [Notice] = []
         for name in home.names() {
             guard cancelled() == nil, !outdated() else { break }
-            guard let config = try? home.load(name), let schedule = config.schedule, home.running(name) == nil,
-                !(schedule.onlyOnPower && onBattery) else { continue }
-            let all = home.activities(name)
-            guard schedule.isDue(now(), attempts: all) else { continue }
-            do {
-                let repo = try Repository(config, home: home)
-                let away = repo.unreachable()
-                if let away {
-                    // Away from home, or the drive is off. Tried again every time.
-                    guard schedule.isDue(now(), attempts: all, away: true) else { continue }
-                    let last = all.last { $0.error == nil && $0.offline != true }?.finished ?? schedule.since
-                    let days = daysSince(last, now()), before = all.last.map { daysSince(last, $0.finished) } ?? 0
-                    let isNews = days >= 3 && days > before  // at most once a day
-                    guard try repo.canWorkOffline() else {
-                        let slot = schedule.latest(before: now()) ?? .distantPast
-                        if !all.contains(where: { $0.cause == .unreachable && $0.finished >= slot }) {
-                            var a = Activity(started: now(), finished: now())
-                            a.error = "\(away)"
-                            a.cause = .unreachable
-                            home.add(a, to: name)
-                            if isNews { failures.append(Failure(backup: name, title: title(name), message: "Not backed up for \(days) days. \(away)")) }
-                        }
-                        continue
-                    }
-                    if isNews {
-                        failures.append(Failure(backup: name, title: "“\(name)” is waiting for its drive",
-                                                message: "The drive hasn't been there for \(days) days. Everything new is only on this Mac until then."))
-                    }
+            guard let config = try? home.load(name), home.running(name) == nil else { continue }
+            var reminders = Reminders(home, config, now: now()), reason = Reminders.Reason.unknown
+            if let schedule = config.schedule {
+                if schedule.onlyOnPower && onBattery {
+                    reason = .because("It doesn't start on battery power, and this Mac isn't connected to power.")
+                } else {
+                    reason = attempt(config, schedule, home, now, cancelled, &reminders)
                 }
-                _ = try Backup.run(repo, cancelled: { cancelled() != nil }, cause: cancelled, away: away)
-            } catch {
-                if error is Cancelled || error is Repository.Busy { continue }  // tried again every time
-                // Only when it stops trying. A failure that goes away by itself is no news.
-                let slot = schedule.latest(before: now()) ?? .distantPast
-                let count = home.activities(name).filter { $0.finished >= slot && $0.error != nil && $0.cause == nil }.count
-                if count > schedule.retries { failures.append(Failure(backup: name, title: title(name), message: "\(error)")) }
             }
+            if cancelled() == nil { reminders.look(home.activities(name), reason) }
+            reminders.save()
+            notices += reminders.notices
+            if !reminders.solved.isEmpty { solved(reminders.solved) }
         }
-        return failures
+        return notices
     }
 
-    private static func title(_ name: String) -> String { "“\(name)” wasn't backed up" }
-    private static func daysSince(_ start: Date, _ now: Date) -> Int { Int(now.timeIntervalSince(start) / 86400) }
+    /// Makes a backup if one is due. Returns why not, when that is news for this process.
+    private static func attempt(_ config: BackupConfig, _ schedule: Schedule, _ home: Home, _ now: () -> Date, _ cancelled: @escaping () -> Activity.Cause?,
+                                _ reminders: inout Reminders) -> Reminders.Reason {
+        let name = config.name, all = home.activities(name)
+        guard schedule.isDue(now(), attempts: all) else { return .unknown }
+        var reason = Reminders.Reason.unknown
+        do {
+            let repo = try Repository(config, home: home)
+            let away = repo.unreachable()
+            if let away {
+                // Away from home, or the drive is off. Tried again every time.
+                let canWait = try repo.canWorkOffline()
+                reason = .away("\(away)", waiting: canWait)
+                guard schedule.isDue(now(), attempts: all, away: true) else { return reason }
+                guard canWait else {
+                    let slot = schedule.latest(before: now()) ?? .distantPast
+                    if !all.contains(where: { $0.cause == .unreachable && $0.finished >= slot }) {
+                        var a = Activity(started: now(), finished: now())
+                        a.error = "\(away)"
+                        a.cause = .unreachable
+                        home.add(a, to: name)
+                    }
+                    return reason
+                }
+            }
+            let report = try Backup.run(repo, cancelled: { cancelled() != nil }, cause: cancelled, away: away)
+            let lately = all.filter { $0.finished > now() - 30 * 86400 }
+            reminders.done(report.warnings, known: Set(lately.flatMap(\.warnings)))
+            if !report.offline { reminders.look(at: (try? repo.othersLastRun()) ?? []) }
+        } catch {
+            if error is Repository.Busy { return .because("\(error)") }  // tried again every time
+            if error is Cancelled { return reason }
+            // Only when it stops trying. A failure that goes away by itself is no news.
+            let slot = schedule.latest(before: now()) ?? .distantPast
+            let count = home.activities(name).filter { $0.finished >= slot && $0.error != nil && $0.cause == nil }.count
+            if count > schedule.retries { reminders.failed("\(error)") }
+        }
+        return reason
+    }
 
     public static var isOnBattery: Bool {
         guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue() else { return false }

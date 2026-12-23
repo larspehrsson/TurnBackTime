@@ -159,9 +159,13 @@ final class ScheduleTests: XCTestCase {
         rename(s.share, s.root + "/away")
         for _ in 0..<3 { XCTAssertEqual(Scheduler.run(home: s.home, onBattery: false).count, 0, "no news yet") }
         XCTAssertEqual(s.home.activities("Test").map(\.cause), [.unreachable], "logged once")
-        let late = Scheduler.run(home: s.home, now: { Date() + 4 * 86400 }, onBattery: false)
-        XCTAssertTrue(late.first?.message.hasPrefix("Not backed up for 5 days") ?? false, "\(late)")
-        XCTAssertEqual(Scheduler.run(home: s.home, now: { Date() + 4 * 86400 + 3700 }, onBattery: false).count, 0, "said today already")
+        func run(_ hours: Double) -> [Notice] { Scheduler.run(home: s.home, now: { Date() + 4 * 86400 + hours * 3600 }, onBattery: false) }
+        XCTAssertEqual(run(0), [], "the Mac may just have been off")
+        let late = run(1.1)
+        XCTAssertEqual(late.map(\.title), ["“Test” hasn't been backed up from this Mac yet"])
+        XCTAssertTrue(late[0].message.contains(s.destination), late[0].message)
+        XCTAssertEqual(run(2), [], "said today already")
+        XCTAssertEqual(run(26).map(\.id), ["Test/overdue"], "every day")
         rename(s.root + "/away", s.share)
         _ = Scheduler.run(home: s.home, now: { Date() + 4 * 86400 }, onBattery: false)
         XCTAssertEqual(try s.open().completeRuns().count, 1, "runs as soon as the drive is back")
@@ -211,7 +215,7 @@ final class ScheduleTests: XCTestCase {
         try s.write("a", "1")
         try daily(s) { $0.retries = 1 }
         _ = try s.create()
-        func run(_ hours: Double) -> [Scheduler.Failure] { Scheduler.run(home: s.home, now: { Date() + hours * 3600 }, onBattery: false) }
+        func run(_ hours: Double) -> [Notice] { Scheduler.run(home: s.home, now: { Date() + hours * 3600 }, onBattery: false) }
         XCTAssertEqual(run(0).count, 0)
         rename(s.share, s.root + "/away")
         try s.write("a", "2")
@@ -229,7 +233,8 @@ final class ScheduleTests: XCTestCase {
         XCTAssertEqual(s.home.activities("Test").count, 3)
 
         rename(s.share, s.root + "/away")
-        XCTAssertEqual(run(4 * 24).map(\.title), ["“Test” is waiting for its drive"])
+        XCTAssertEqual(run(4 * 24), [])
+        XCTAssertEqual(run(4 * 24 + 2).map(\.title), ["“Test” is waiting for its drive"])
         // The backup is gone although the drive is there. That doesn't go away by waiting.
         try FileManager.default.createDirectory(atPath: s.share, withIntermediateDirectories: true)
         XCTAssertEqual(run(0).count, 0)

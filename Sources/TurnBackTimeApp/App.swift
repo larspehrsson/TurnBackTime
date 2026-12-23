@@ -113,6 +113,10 @@ enum Format {
     private static let both = formatter(.medium, .short), onlyDay = formatter(.full, .none), onlyTime = formatter(.none, .short)
 
     static func date(_ date: Date) -> String { both.string(from: date) }
+    /// Not at the start of a line.
+    static func dateInText(_ date: Date) -> String {
+        Self.date(date).replacingOccurrences(of: "Today", with: "today").replacingOccurrences(of: "Yesterday", with: "yesterday")
+    }
     static func day(_ date: Date) -> String { onlyDay.string(from: date) }
     static func time(_ date: Date) -> String { onlyTime.string(from: date) }
 

@@ -27,6 +27,9 @@ public struct Activity: Codable {
         case busy
     }
 
+    /// More than this aren't written down.
+    static let mostWarnings = 200
+
     public init(started: Date, finished: Date, run: RunInfo? = nil) {
         self.started = started
         self.finished = finished
@@ -51,7 +54,7 @@ extension Home {
     /// Not being able to write the log is no reason for a backup to fail.
     func add(_ activity: Activity, to name: String) {
         var a = activity
-        a.warnings = Array(a.warnings.prefix(200))
+        a.warnings = Array(a.warnings.prefix(Activity.mostWarnings))
         guard var line = try? JSON.encoder().encode(a) else { return }
         line.append(10)
         if let file = try? File(activityPath(name), O_WRONLY | O_CREAT | O_APPEND) { try? file.write(line) }
