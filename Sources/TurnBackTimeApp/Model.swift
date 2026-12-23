@@ -11,8 +11,16 @@ struct Message: Identifiable {
 final class AppModel: ObservableObject {
     enum Sheet: Identifiable {
         case add
-        case connect(String)
-        var id: String { if case .connect(let p) = self { p } else { "add" } }
+        /// Chooses a backup that exists. The path is where to start, if that is known.
+        case existing(String?)
+        case connect(String, NetworkLogin?)
+        var id: String {
+            switch self {
+            case .add: "add"
+            case .existing: "existing"
+            case .connect(let path, _): path
+            }
+        }
     }
 
     let home: Home
@@ -114,16 +122,6 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func connectExisting() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = true
-        panel.treatsFilePackagesAsDirectories = false
-        panel.message = "Choose the .turnbacktime folder"
-        panel.prompt = "Use This Backup"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        sheet = .connect(url.path)
-    }
 }
 
 /// One backup in the window. Browsing happens on the main thread, which is quick because it

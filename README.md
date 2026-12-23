@@ -24,8 +24,9 @@ if it is moved or deleted, the schedule stops until the app is opened again.
 ### Without the network drive
 
 When the drive isn't there, backups go on: what is new is kept on this Mac, compressed and encrypted as it will be on
-the drive. With a schedule, it is copied within five minutes after the drive is back; otherwise by the next backup. Until
-then it protects against mistakes, but not against losing this Mac.
+the drive. After the drive is back, it is copied within five minutes if the backup has a schedule, and otherwise within a
+minute while the app is open. For that, TurnBackTime needs a login for the network drive; without one, connect to it in
+Finder. Until then it protects against mistakes, but not against losing this Mac.
 
 - Versions made without the drive can be restored without it. The list of versions shows which ones are on this Mac, and
   which are on the drive.
@@ -39,8 +40,9 @@ then it protects against mistakes, but not against losing this Mac.
 ### Several computers
 
 Computers can share one backup. A file that they have in common is then stored once, also when it has another name or
-is in another folder. On the second Mac, choose File > Use Existing Backup, then "Add this Mac", and its folders. "Replace" is for
-a new Mac that takes the place of an old one, with its folders and versions; the old one can't back up there any more.
+is in another folder. On the second Mac, choose File > Use Existing Backup, and "Network Drive" to log
+in to the drive that it is on. Then choose "Add this Mac", and its folders. "Replace" is for a new Mac that takes the place
+of an old one, with its folders and versions; the old one can't back up there any more.
 
 - Each computer has its own folders, exclusions, schedule and cleanup rules, and its own files in the Recovery tab. The
   menu "Computer" there shows the files of the others. Those can only be recovered to a folder that you choose.

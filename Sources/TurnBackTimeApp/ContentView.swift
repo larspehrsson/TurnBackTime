@@ -30,7 +30,7 @@ struct ContentView: View {
                     Text("Choose the folders you care about and a place to keep them.")
                 } actions: {
                     Button("Add Backup…") { model.sheet = .add }.buttonStyle(.borderedProminent)
-                    Button("Use Existing Backup…") { model.connectExisting() }
+                    Button("Use Existing Backup…") { model.sheet = .existing(nil) }
                 }
             }
         }
@@ -38,7 +38,8 @@ struct ContentView: View {
         .sheet(item: $model.sheet) { sheet in
             switch sheet {
             case .add: AddBackupSheet()
-            case .connect(let path): ConnectSheet(path: path)
+            case .existing(let path): ExistingSheet(path: path)
+            case .connect(let path, let login): ConnectSheet(path: path, login: login)
             }
         }
         .alert(item: $model.message) { Alert(title: Text($0.title), message: Text($0.text)) }

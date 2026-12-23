@@ -39,7 +39,8 @@ struct AddBackupSheet: View {
                             // Computers that share a backup store what they have in common once.
                             Button("Use “\(((path as NSString).lastPathComponent as NSString).deletingPathExtension)” That Is Here…") {
                                 dismiss()
-                                DispatchQueue.main.async { model.sheet = .connect(path) }
+                                let login = login.flatMap { $0.share.matching(path, at: $0.point) == nil ? nil : $0 }
+                                DispatchQueue.main.async { model.sheet = login == nil ? .existing(path) : .connect(path, login) }
                             }
                         }
                     } header: { Text("Where to keep it") } footer: {
@@ -86,7 +87,7 @@ struct AddBackupSheet: View {
 
     private func use(_ folder: String?) {
         destination = folder
-        existing = folder.map(Repository.backups) ?? []
+        existing = folder.map(Repository.backups(in:)) ?? []
     }
 
     private var hint: String? {
@@ -230,9 +231,131 @@ struct NetworkSheet: View {
     }
 }
 
+/// Chooses a backup that exists, and how to connect to its drive later.
+struct ExistingSheet: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var found: [String]
+    @State private var chosen: String?
+    @State private var login: NetworkLogin?
+    /// The network drive that the backup is on, when we have no password for it.
+    @State var share: NetworkShare?
+    @State private var password = ""
+    @State private var connecting = false
+    @State private var busy = false
+    @State private var problem: String?
+
+    init(path: String? = nil, share: NetworkShare? = nil) {
+        let found = path.map(Repository.backups(at:)) ?? []
+        _found = State(initialValue: found)
+        _chosen = State(initialValue: found.first)
+        _share = State(initialValue: share)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Form {
+                Section {
+                    if found.count > 1 {
+                        Picker("Backup", selection: $chosen) { ForEach(found, id: \.self) { Text(Self.name($0)).tag(String?.some($0)) } }
+                    } else {
+                        Text(chosen.map(OverviewTab.short) ?? "No backup chosen").foregroundStyle(chosen == nil ? .secondary : .primary)
+                    }
+                    HStack {
+                        Button("Choose Backup…") { choose(nil) }
+                        Button("Network Drive…") { connecting = true }
+                    }
+                } header: { Text("Use an existing backup") } footer: {
+                    Text("Use “Network Drive” to log in to the NAS or file server that it is on. TurnBackTime then connects to it by itself.").foregroundStyle(.secondary)
+                }
+                if chosen != nil, login == nil, let share {
+                    Section {
+                        LabeledContent("Network drive", value: share.address)
+                        LabeledContent("User name", value: share.user)
+                        SecureField("Password", text: $password, prompt: Text("Optional"))
+                    } footer: {
+                        Text("With the password, TurnBackTime connects to the drive by itself. Without it, backups only reach the drive while it is connected in Finder.").foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            HStack {
+                if busy { ProgressView().controlSize(.small) }
+                if let problem { Text(problem).foregroundStyle(.red).lineLimit(4).fixedSize(horizontal: false, vertical: true) }
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Continue") { proceed() }.keyboardShortcut(.defaultAction).disabled(chosen == nil || busy)
+            }
+            .padding(14)
+        }
+        .frame(width: 480, height: 400)
+        .onAppear { if share == nil { look() } }
+        .onChange(of: chosen) { look() }
+        .onChange(of: password) { problem = nil }
+        .sheet(isPresented: $connecting) {
+            NetworkSheet { new in
+                login = new
+                if let folder = new.folder, use(folder) { return }
+                DispatchQueue.main.async { choose(new.folder ?? new.point) }
+            }
+        }
+    }
+
+    private static func name(_ path: String) -> String { ((path as NSString).lastPathComponent as NSString).deletingPathExtension }
+
+    private func choose(_ start: String?) {
+        let panel = NSOpenPanel()
+        if let start { panel.directoryURL = URL(fileURLWithPath: start) }
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true  // a backup looks like a file in Finder
+        panel.message = "Choose a backup, or the folder that it is in"
+        panel.prompt = "Choose"
+        guard panel.runModal() == .OK, let path = panel.url?.path else { return }
+        if !use(path) { problem = "There is no backup in “\((path as NSString).lastPathComponent)”." }
+    }
+
+    private func use(_ path: String) -> Bool {
+        problem = nil
+        found = Repository.backups(at: path)
+        chosen = found.first
+        return chosen != nil
+    }
+
+    /// Whether there is anything to ask about the drive.
+    private func look() {
+        if let l = login, let chosen, l.share.matching(chosen, at: l.point) == nil { login = nil }  // it is somewhere else
+        share = chosen.flatMap(NetworkShare.containing).flatMap { $0.isGuest || model.home.hasNetworkPassword(for: $0) ? nil : $0 }
+    }
+
+    private func proceed() {
+        guard let chosen else { return }
+        guard login == nil, let share, !password.isEmpty else { return next(chosen, login) }
+        let password = password
+        busy = true
+        problem = nil
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { NetworkLogin(share: share, password: password, tested: try share.check(password: password), point: share.mountPoint ?? "") }
+            DispatchQueue.main.async {
+                busy = false
+                switch result {
+                case .success(let login): next(chosen, login)
+                case .failure(let error): problem = "\(error)"
+                }
+            }
+        }
+    }
+
+    private func next(_ path: String, _ login: NetworkLogin?) {
+        dismiss()
+        DispatchQueue.main.async { model.sheet = .connect(path, login) }
+    }
+}
+
 /// Uses a backup that exists: as one more computer, or in place of one that is in it.
 struct ConnectSheet: View {
     var path: String
+    /// Kept once the backup is in use.
+    var login: NetworkLogin?
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @State private var password = ""
@@ -254,6 +377,10 @@ struct ConnectSheet: View {
             }
             if busy { HStack { ProgressView().controlSize(.small); Text("Loading the catalog…") } }
             if let problem { Text(problem).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+            if let login, !login.tested {
+                Text("The network password wasn't tested, because this Mac is connected to \(login.share.host) already. You can test it later under “Connection…”.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
@@ -299,9 +426,13 @@ struct ConnectSheet: View {
     private func connect(_ role: Role) {
         busy = true
         problem = nil
-        let home = model.home, password = needsPassword ? password : nil
+        let home = model.home, password = needsPassword ? password : nil, path = path, login = login
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = Result { try Repository.connect(to: path, password: password, as: role, home: home).config.name }
+            let result = Result {
+                let name = try Repository.connect(to: path, password: password, as: role, share: login?.share.matching(path, at: login!.point), home: home).config.name
+                if let login { try home.saveNetworkPassword(login.password, for: login.share) }
+                return name
+            }
             DispatchQueue.main.async {
                 busy = false
                 switch result {

@@ -383,6 +383,71 @@ final class AppTests: XCTestCase {
         }
     }
 
+    @MainActor func testFinishesWhenTheDriveIsBack() throws {
+        let model = try makeBackup()
+        model.finishWhenBack()
+        XCTAssertFalse(model.isBusy)
+        rename(root + "/share", root + "/away")
+        try write("folder/file.txt", "without the drive")
+        model.backUp()
+        wait("backup") { !model.isBusy }
+        XCTAssertEqual(model.activity.first?.offline, true)
+        XCTAssertGreaterThan(model.summary?.waiting ?? 0, 0)
+        let count = model.activity.count
+        model.finishWhenBack()
+        wait("looking") { model.isAway == true }
+        XCTAssertFalse(model.isBusy)
+        XCTAssertEqual(model.activity.count, count, "looking isn't an attempt")
+
+        rename(root + "/away", root + "/share")
+        model.finishWhenBack()
+        wait("copied") { model.activity.count > count && !model.isBusy }
+        XCTAssertNil(model.activity.first?.offline)
+        XCTAssertNil(model.activity.first?.error)
+        XCTAssertEqual(model.summary?.waiting, 0)
+        XCTAssertEqual(model.isAway, false)
+
+        // What the user didn't start doesn't interrupt with a message. It is in the log.
+        rename(root + "/share", root + "/away")
+        model.backUp()
+        wait("backup") { !model.isBusy }
+        rename(root + "/away", root + "/share")
+        unlink(root + "/share/Test.turnbacktime/repository.json")
+        let before = model.activity.count
+        model.finishWhenBack()
+        wait("failed") { model.activity.count > before && !model.isBusy }
+        XCTAssertNotNil(model.activity.first?.error)
+        XCTAssertNil(model.message?.text)
+    }
+
+    @MainActor func testLoginForAnExistingBackup() throws {
+        let path = try makeBackup().config.destination
+        XCTAssertEqual(Repository.backups(at: path), [path])
+        XCTAssertEqual(Repository.backups(at: root + "/share"), [path])
+        XCTAssertEqual(Repository.backups(at: source), [])
+        let share = NetworkShare(host: "nas", share: "storage", user: "lars").matching(path, at: root)
+        XCTAssertEqual(share?.path, "share/Test.turnbacktime")
+        let other = Home(path: root + "/home2")
+        XCTAssertEqual(try Repository.connect(to: path, password: "secret", as: .new(sources: [source], excludedPaths: [], followLinks: false), share: share, home: other).config.share, share)
+        XCTAssertEqual(try other.load("Test").share, share)
+    }
+
+    func testFoldersComeFirst() {
+        func node(_ name: String, _ isFolder: Bool, size: Int64 = 0, versions: Int = 1) -> RecoveryNode {
+            RecoveryNode(item: BrowseItem(node: 0, name: name, isFolder: isFolder, isLink: false, isDeleted: false, size: size, modified: Date(timeIntervalSince1970: Double(size)), versions: versions), path: "/" + name)
+        }
+        let nodes = [node("b.txt", false, size: 5, versions: 2), node("zoo", true), node("a.txt", false, size: 9), node("art", true, versions: 3), node("c10", false, size: 1), node("c9", false, size: 1)]
+        func names(_ key: String?, _ up: Bool = true) -> [String] {
+            RecoveryTree.Coordinator.sort(nodes, by: key.map { NSSortDescriptor(key: $0, ascending: up) }).map(\.item.name)
+        }
+        XCTAssertEqual(names(nil), ["art", "zoo", "a.txt", "b.txt", "c9", "c10"])
+        XCTAssertEqual(names("name", false), ["zoo", "art", "c10", "c9", "b.txt", "a.txt"])
+        XCTAssertEqual(names("size"), ["art", "zoo", "c9", "c10", "b.txt", "a.txt"])
+        XCTAssertEqual(names("size", false), ["art", "zoo", "a.txt", "b.txt", "c9", "c10"])
+        XCTAssertEqual(names("versions", false).prefix(3), ["art", "zoo", "b.txt"])
+        for key in ["modified", "kind"] { for up in [true, false] { XCTAssertEqual(Set(names(key, up).prefix(2)), ["art", "zoo"], key) } }
+    }
+
     func testCompressedSize() {
         XCTAssertEqual(Format.compressed(1_414_860_909, to: 1_278_471_111), "\(Format.size(1_278_471_111)) (−10%)")
         XCTAssertEqual(Format.compressed(1_000_000_000, to: 1000), "\(Format.size(1000)) (−99%)")
@@ -437,6 +502,8 @@ final class AppTests: XCTestCase {
         try draw("network-missing", NetworkSheet(done: { _ in }, address: "nas/storage/turnbacktime", missing: NetworkLogin(share: share, password: "", tested: true, point: "")))
         try draw("network-problem", NetworkSheet(done: { _ in }, address: "nas/storage/turnbacktime",
                                                  problem: "This Mac is already connected to nas/storage as “lars”. Use that user name, or eject it in Finder first"))
+        try draw("existing", ExistingSheet())
+        try draw("existing-login", ExistingSheet(path: model.config.destination, share: share))
         try draw("updates", UpdateSettings())
         var report = BackupReport()
         (report.newFiles, report.bytesRead, report.bytesStored) = (123_553, 141_486_090_900, 127_847_111_100)

@@ -26,7 +26,7 @@ struct TurnBackTimeApp: App {
             CommandGroup(after: .appInfo) { CheckForUpdates() }
             CommandGroup(replacing: .newItem) {
                 Button("Add Backup…") { model.sheet = .add }.keyboardShortcut("n")
-                Button("Use Existing Backup…") { model.connectExisting() }
+                Button("Use Existing Backup…") { model.sheet = .existing(nil) }
                 Divider()
                 Button("Delete Backup…") { model.selected.map(model.delete) }.disabled(model.selected == nil)
             }
