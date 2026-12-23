@@ -120,6 +120,18 @@ final class ScheduleTests: XCTestCase {
         XCTAssertEqual(try s.open().completeRuns().count, 2)
     }
 
+    /// An update replaced the app while this process was running.
+    func testLeavesTheRestToANewVersion() throws {
+        let s = try Sandbox()
+        try s.write("a", "a")
+        try scheduled(s)
+        _ = try s.create()
+        XCTAssertEqual(Scheduler.run(home: s.home, onBattery: false, outdated: { true }).count, 0)
+        XCTAssertEqual(s.home.activities("Test").count, 0, "not even a failure")
+        _ = Scheduler.run(home: s.home, onBattery: false)
+        XCTAssertEqual(try s.open().completeRuns().count, 1)
+    }
+
     func testDriveAway() throws {
         let s = try Sandbox()
         try s.write("a", "a")

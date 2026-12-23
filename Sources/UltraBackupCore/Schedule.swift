@@ -91,12 +91,15 @@ public enum Scheduler {
         public var message: String
     }
 
-    /// `cancelled` tells whether to stop, and why. Returns failures that the user should hear about.
-    public static func run(home: Home = Home(), now: () -> Date = Date.init, onBattery: Bool = isOnBattery,
+    /// `cancelled` tells whether to stop, and why. `outdated` tells that the app was replaced by an
+    /// update since this process started. macOS then no longer gives it the keys, so the next backup
+    /// is left to the new version, which starts within five minutes. One that runs already has them.
+    /// Returns failures that the user should hear about.
+    public static func run(home: Home = Home(), now: () -> Date = Date.init, onBattery: Bool = isOnBattery, outdated: () -> Bool = { false },
                            cancelled: @escaping () -> Activity.Cause? = { nil }) -> [Failure] {
         var failures: [Failure] = []
         for name in home.names() {
-            guard cancelled() == nil else { break }
+            guard cancelled() == nil, !outdated() else { break }
             guard let config = try? home.load(name), let schedule = config.schedule, home.running(name) == nil,
                 !(schedule.onlyOnPower && onBattery) else { continue }
             let all = home.activities(name)

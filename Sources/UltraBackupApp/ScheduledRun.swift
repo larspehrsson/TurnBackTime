@@ -15,9 +15,16 @@ enum ScheduledRun {
             source.resume()
             return source
         }
-        let failures = Scheduler.run(cancelled: { reason.value })
+        let program = Bundle.main.executablePath ?? "", original = inode(program)
+        let failures = Scheduler.run(outdated: { inode(program) != original }, cancelled: { reason.value })
         withExtendedLifetime(sources) { for f in failures { notify(f) } }
         exit(0)
+    }
+
+    /// Which file this is. An update puts another one in its place.
+    private static func inode(_ path: String) -> UInt64? {
+        var s = stat()
+        return stat(path, &s) == 0 ? s.st_ino : nil
     }
 
     private static func notify(_ failure: Scheduler.Failure) {

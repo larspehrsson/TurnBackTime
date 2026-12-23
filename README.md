@@ -8,7 +8,11 @@ There is a Mac app, and a command-line tool that does the same, apart from the s
 
 ## The app
 
-`scripts/build-app.sh` makes `build/UltraBackup.app`. In the Recovery tab, right-click a file to see its versions,
+Get the DMG from [Releases](https://github.com/larspehrsson/UltraBackup/releases/latest), open it, and drag UltraBackup to
+Applications. It works on Macs with macOS 14 or later, and updates itself: see UltraBackup > Settings. An update waits until a
+backup or restore is done, and only comes while the window is open.
+
+In the Recovery tab, right-click a file to see its versions,
 or double-click it for the full list.
 
 Backups can run every few hours, once or twice a day, weekly or monthly. Set that with "Schedule…" on the Backup tab. macOS
@@ -66,7 +70,7 @@ see: in a ticked folder, hidden folders are backed up either way. To leave one o
 The app contains it, in `UltraBackup.app/Contents/Helpers/ultrabackup`. Put a link to it in your PATH:
 
 ```sh
-ln -s "$PWD/build/UltraBackup.app/Contents/Helpers/ultrabackup" /usr/local/bin/
+ln -s /Applications/UltraBackup.app/Contents/Helpers/ultrabackup /usr/local/bin/
 
 ultrabackup init MacBook --to /Volumes/storage --source ~/Documents --source ~/code
 ultrabackup backup --dry-run                      # see what would happen
@@ -146,5 +150,31 @@ Nothing is ever deleted from the backup except by `cleanup` and `delete`, which 
 `swift test --parallel` runs the tests. With `ULTRABACKUP_HOME` set to a folder, settings and keys are kept there
 instead of in your own Library and Keychain, which is useful for trying things out. `ULTRABACKUP_TEST_SHARE` makes the tests use a folder on a real network drive. [FORMAT.md](FORMAT.md) describes the files on the share.
 
-GitHub builds and tests every push to `main` and every pull request (`.github/workflows/build.yml`). The app is attached to each
-run, but not signed with a certificate: macOS blocks it at first, and it can't use keys that another build saved.
+`scripts/build-app.sh` makes `build/UltraBackup.app`, and `scripts/make-icon.sh` the icon from `Resources/AppIcon.svg`.
+
+### Releases
+
+GitHub tests every push and pull request (`.github/workflows/build.yml`), and builds the app for Apple and Intel Macs:
+
+- **A push to `main`** replaces the files of the [latest release](https://github.com/larspehrsson/UltraBackup/releases/tag/latest), as
+  version `0.1.<run number>`. **Installed copies update to it**, so what isn't ready belongs in a branch. Only changes to
+  documentation don't make a release.
+- **A tag** such as `v1.0.0` makes a release of its own, which stays. Installed copies don't look at those.
+- **A pull request** publishes nothing. The app is attached to the run, without a certificate. To try a branch with the
+  certificate: `gh workflow run build.yml --ref <branch>`.
+
+If a test fails, or Apple doesn't notarize the app, nothing is published. The same if one of these secrets is missing:
+
+| Secret | What it is |
+|---|---|
+| `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD` | The Developer ID certificate with its key, as base64 of a .p12 file |
+| `APPLE_SIGNING_IDENTITY` | Its name, `Developer ID Application: ...` |
+| `APPLE_API_KEY`, `APPLE_API_ISSUER`, `APPLE_API_PRIVATE_KEY` | A key from App Store Connect, for notarizing: its id, the issuer, and the .p8 file |
+| `SPARKLE_PRIVATE_KEY` | Signs updates, for [Sparkle](https://sparkle-project.org) |
+
+The update key is also in the login keychain of the Mac that made it, under the account `ultrabackup`. **Don't lose it**: installed copies
+only accept updates signed with it (`SUPublicEDKey` in `scripts/build-app.sh`). To save a copy elsewhere:
+
+```sh
+.build/artifacts/sparkle/Sparkle/bin/generate_keys --account ultrabackup -x ultrabackup-update.key
+```

@@ -1,0 +1,53 @@
+#!/bin/sh
+# Makes dist/UltraBackup-<version>.zip, for updates, and .dmg, for installing, from
+# build/UltraBackup.app.
+#
+# Apple notarizes both when NOTARY_KEY_PATH, NOTARY_KEY_ID and NOTARY_ISSUER are set (a key from App
+# Store Connect), or NOTARY_PROFILE (made with: xcrun notarytool store-credentials).
+set -eu
+cd "$(dirname "$0")/.."
+app=build/UltraBackup.app
+version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")"
+temp="$(mktemp -d)"
+trap 'rm -rf "$temp"' EXIT
+
+if [ -n "${NOTARY_PROFILE:-}" ]; then set -- --keychain-profile "$NOTARY_PROFILE"
+elif [ -n "${NOTARY_KEY_PATH:-}" ]; then set -- --key "$NOTARY_KEY_PATH" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER"
+else set --; fi
+
+notarize() {
+  file="$1"; shift
+  xcrun notarytool submit "$file" "$@" --wait --timeout 20m --output-format json > "$temp/answer.json" || true
+  cat "$temp/answer.json"; echo
+  if [ "$(plutil -extract status raw -o - "$temp/answer.json" 2>/dev/null)" != Accepted ]; then
+    id="$(plutil -extract id raw -o - "$temp/answer.json" 2>/dev/null)" && xcrun notarytool log "$id" "$@" || true
+    echo "Apple didn't notarize $file" >&2
+    exit 1
+  fi
+}
+
+rm -rf dist
+mkdir dist
+if [ $# -gt 0 ]; then
+  ditto -c -k --sequesterRsrc --keepParent "$app" "$temp/app.zip"
+  notarize "$temp/app.zip" "$@"
+  xcrun stapler staple "$app"
+fi
+ditto -c -k --sequesterRsrc --keepParent "$app" "dist/UltraBackup-$version.zip"
+
+mkdir "$temp/dmg"
+ditto "$app" "$temp/dmg/UltraBackup.app"
+ln -s /Applications "$temp/dmg/Applications"
+dmg="dist/UltraBackup-$version.dmg"
+# On GitHub's machines, something else sometimes holds on to the new disk image for a moment.
+for attempt in 1 2 3; do
+  if hdiutil create -quiet -volname UltraBackup -srcfolder "$temp/dmg" -ov -format UDZO "$dmg"; then break; fi
+  [ "$attempt" -lt 3 ] || exit 1
+  sleep 5
+done
+if [ $# -gt 0 ]; then
+  codesign --force --timestamp -s "$SIGN_IDENTITY" "$dmg"
+  notarize "$dmg" "$@"
+  xcrun stapler staple "$dmg"
+fi
+ls -l dist

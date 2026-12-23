@@ -23,6 +23,7 @@ struct UltraBackupApp: App {
         }
         .defaultSize(width: 1150, height: 740)
         .commands {
+            CommandGroup(after: .appInfo) { CheckForUpdates() }
             CommandGroup(replacing: .newItem) {
                 Button("Add Backup…") { model.sheet = .add }.keyboardShortcut("n")
                 Button("Use Existing Backup…") { model.connectExisting() }
@@ -30,14 +31,27 @@ struct UltraBackupApp: App {
                 Button("Delete Backup…") { model.selected.map(model.delete) }.disabled(model.selected == nil)
             }
         }
+        Settings { UpdateSettings() }
     }
+}
+
+private struct CheckForUpdates: View {
+    @ObservedObject private var updater = Updater.shared
+    var body: some View { Button("Check for Updates…") { updater.check() }.disabled(!updater.canCheck) }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var model: AppModel? { didSet { runWaiting() } }
     private var waiting: [(AppModel) -> Void] = []
 
-    func applicationDidFinishLaunching(_ notification: Notification) { NSApp.servicesProvider = self }
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.servicesProvider = self
+        Updater.shared.isBusy = { [weak self] in self?.isBusy ?? false }
+        Updater.shared.start()
+    }
+
+    /// Not when the backup runs in another process, which goes on without us.
+    private var isBusy: Bool { model?.backups.contains { $0.isBusy && !$0.isElsewhere } ?? false }
 
     /// Finder can start the app with something to do, before there is a window.
     func whenReady(_ action: @escaping (AppModel) -> Void) {
@@ -55,7 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let model, model.backups.contains(where: { $0.isBusy && !$0.isElsewhere }) else { return .terminateNow }
+        guard isBusy else { return .terminateNow }
         let alert = NSAlert()
         alert.messageText = "A backup or restore is still running."
         alert.informativeText = "A backup that is stopped continues where it was the next time."

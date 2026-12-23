@@ -5,3 +5,4 @@
 build/
 .signing-identity
 example screens/
+dist/

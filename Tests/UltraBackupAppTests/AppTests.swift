@@ -306,6 +306,20 @@ final class AppTests: XCTestCase {
         XCTAssertNotNil(node(tree(model).0, "file.txt"))
     }
 
+    @MainActor func testUpdatesWaitForBackups() {
+        let updater = Updater()
+        var isBusy = true, installed = 0
+        updater.isBusy = { isBusy }
+        XCTAssertTrue(updater.postpone(every: 0.05) { installed += 1 })
+        RunLoop.main.run(until: Date() + 0.3)
+        XCTAssertEqual(installed, 0)
+        isBusy = false
+        wait("installed") { installed > 0 }
+        RunLoop.main.run(until: Date() + 0.2)
+        XCTAssertEqual(installed, 1)
+        XCTAssertFalse(updater.postpone { XCTFail("Sparkle does it itself then") })
+    }
+
     /// Not a check: draws the windows to look at. Set ULTRABACKUP_SNAPSHOTS to a folder.
     @MainActor func testSnapshots() throws {
         guard let folder = ProcessInfo.processInfo.environment["ULTRABACKUP_SNAPSHOTS"] else { throw XCTSkip("Only when asked") }
@@ -326,6 +340,7 @@ final class AppTests: XCTestCase {
         }
         try draw("add", AddBackupSheet())
         try draw("network", NetworkSheet { _ in })
+        try draw("updates", UpdateSettings())
         _ = try Repository.create(BackupConfig(name: "Empty", destination: root + "/share/Empty.ultrabackup", sources: [source]), password: nil, home: model.home)
         let empty = try BackupModel(name: "Empty", home: model.home)
         let saved = UserDefaults.standard.string(forKey: "tab")

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Versions of your files, stacked, and an arrow back in time. -->
+  <defs>
+    <linearGradient id="back" x1="0" y1="0" x2="0.35" y2="1">
+      <stop offset="0" stop-color="#2FC4B2"/>
+      <stop offset="0.5" stop-color="#1479B8"/>
+      <stop offset="1" stop-color="#1B2F7D"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="0.45" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#back)"/>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#shine)"/>
+  <path d="M 339.6 306.6 A 268 268 0 1 1 258.5 603.7" fill="none" stroke="#FFFFFF" stroke-width="54" stroke-linecap="round"/>
+  <path d="M 246 372 L 384 402 L 366 238 Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="26" stroke-linejoin="round"/>
+  <g stroke-linejoin="round" stroke-width="22">
+    <path d="M 512 536 L 666 612 L 512 688 L 358 612 Z" fill="#6FA9DC" stroke="#6FA9DC"/>
+    <path d="M 512 460 L 666 536 L 512 612 L 358 536 Z" fill="#1A56A0" stroke="#1A56A0"/>
+    <path d="M 512 452 L 666 528 L 512 604 L 358 528 Z" fill="#B4D6F2" stroke="#B4D6F2"/>
+    <path d="M 512 376 L 666 452 L 512 528 L 358 452 Z" fill="#1A56A0" stroke="#1A56A0"/>
+    <path d="M 512 368 L 666 444 L 512 520 L 358 444 Z" fill="#FFFFFF" stroke="#FFFFFF"/>
+  </g>
+</svg>

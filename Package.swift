@@ -11,6 +11,8 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/apple/swift-argument-parser", from: "1.5.0"),
         .package(url: "https://github.com/facebook/zstd", from: "1.5.6"),
+        // Updates of the app. scripts/build-app.sh puts its framework in Contents/Frameworks.
+        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.10.1"),
     ],
     targets: [
         .target(
@@ -25,7 +27,11 @@ let package = Package(
             ]
         ),
         // Not called "UltraBackup": on a Mac disk that is the same name as the tool above.
-        .executableTarget(name: "UltraBackupApp", dependencies: ["UltraBackupCore"]),
+        .executableTarget(
+            name: "UltraBackupApp",
+            dependencies: ["UltraBackupCore", .product(name: "Sparkle", package: "Sparkle")],
+            linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
+        ),
         .testTarget(name: "UltraBackupCoreTests", dependencies: ["UltraBackupCore"]),
         .testTarget(name: "UltraBackupAppTests", dependencies: ["UltraBackupApp"]),
     ],

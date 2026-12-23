@@ -3,23 +3,31 @@
 #
 # To sign it with your own certificate, set SIGN_IDENTITY or put the certificate's name or
 # hash in .signing-identity. Without one, macOS asks for permissions again after every build.
+#
+# For a release: VERSION, BUILD_NUMBER (updates go by this one), UNIVERSAL=1 for Intel Macs too, and
+# TIMESTAMP=1, which Apple needs to notarize it.
 set -eu
 cd "$(dirname "$0")/.."
 identity="${SIGN_IDENTITY:-$(cat .signing-identity 2>/dev/null || echo -)}"
+version="${VERSION:-0.1}"
+number="${BUILD_NUMBER:-1}"
+if [ "${UNIVERSAL:-0}" = 1 ]; then set -- --arch arm64 --arch x86_64; else set --; fi
 
-swift build -c release --product UltraBackupApp
-swift build -c release --product ultrabackup
-bin="$(swift build -c release --show-bin-path)"
+swift build -c release "$@" --product UltraBackupApp
+swift build -c release "$@" --product ultrabackup
+bin="$(swift build -c release "$@" --show-bin-path)"
 
 app=build/UltraBackup.app
 # An app that is open while its files are replaced can still save keys in the Keychain, but not
 # read them back. So the old one is moved away, and deleted by the next build.
 rm -rf build/previous
 if [ -d "$app" ]; then mkdir -p build/previous && mv "$app" build/previous/; fi
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources" "$app/Contents/Frameworks"
 cp "$bin/UltraBackupApp" "$app/Contents/MacOS/UltraBackup"
 cp "$bin/ultrabackup" "$app/Contents/Helpers/ultrabackup"
-cat > "$app/Contents/Info.plist" <<'PLIST'
+cp Resources/AppIcon.icns "$app/Contents/Resources/"
+ditto "$bin/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
+cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -27,8 +35,13 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
   <key>CFBundleName</key><string>UltraBackup</string>
   <key>CFBundleExecutable</key><string>UltraBackup</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>$version</string>
+  <key>CFBundleVersion</key><string>$number</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>SUFeedURL</key><string>https://github.com/larspehrsson/UltraBackup/releases/download/latest/appcast.xml</string>
+  <key>SUPublicEDKey</key><string>mkXG20bzSx1pB7USozTAj0egmfQWV3MwAXqmMKqUejU=</string>
+  <key>SUVerifyUpdateBeforeExtraction</key><true/>
+  <key>SUEnableAutomaticChecks</key><true/>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSServices</key><array>
@@ -73,7 +86,21 @@ cat > "$app/Contents/Library/LaunchAgents/com.larspehrsson.ultrabackup.schedule.
   <key>Nice</key><integer>5</integer>
 </dict></plist>
 PLIST
+
+# Without a certificate, the app couldn't load its own framework with the hardened runtime.
+if [ "$identity" = - ]; then runtime=""; else runtime="--options runtime"; fi
+if [ "${TIMESTAMP:-0}" = 1 ]; then timestamp="--timestamp"; else timestamp="--timestamp=none"; fi
+sign() { codesign --force $runtime $timestamp -s "$identity" "$@"; }
+
+# From the inside out.
+sparkle="$app/Contents/Frameworks/Sparkle.framework"
+sign "$sparkle/Versions/B/XPCServices/Installer.xpc"
+sign --preserve-metadata=entitlements "$sparkle/Versions/B/XPCServices/Downloader.xpc"
+sign "$sparkle/Versions/B/Autoupdate"
+sign "$sparkle/Versions/B/Updater.app"
+sign "$sparkle"
 # The same identifier as the app, so that macOS lets the tool use the keys that the app saved.
-codesign --force --options runtime --timestamp=none --identifier com.larspehrsson.ultrabackup -s "$identity" "$app/Contents/Helpers/ultrabackup"
-codesign --force --options runtime --timestamp=none -s "$identity" "$app"
-echo "Built $app"
+sign --identifier com.larspehrsson.ultrabackup "$app/Contents/Helpers/ultrabackup"
+sign "$app"
+codesign --verify --deep --strict "$app"
+echo "Built $app, version $version ($number)"
