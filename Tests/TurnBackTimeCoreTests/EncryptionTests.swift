@@ -62,6 +62,11 @@ final class EncryptionTests: XCTestCase {
     }
 
     func testKeychain() throws {
+        // The user that builds the releases never logs in, and macOS would wait for it to.
+        var session = SecuritySessionId(), attributes = SessionAttributeBits()
+        guard SessionGetInfo(callerSecuritySession, &session, &attributes) == errSecSuccess, attributes.contains(.sessionHasGraphicAccess) else {
+            throw XCTSkip("needs a user who is logged in")
+        }
         let store = KeychainStore(), id = UUID()
         defer { store.delete(id.uuidString) }
         XCTAssertNil(try store.key(for: id))

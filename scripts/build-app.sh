@@ -4,6 +4,11 @@
 # To sign it with your own certificate, set SIGN_IDENTITY or put the certificate's name or
 # hash in .signing-identity. Without one, macOS asks for permissions again after every build.
 #
+# Or, without a keychain, set SIGN_P12 and SIGN_P12_PASSWORD to the certificate's file and a file
+# with its password. That needs rcodesign (https://github.com/indygreg/apple-platform-rs), or
+# RCODESIGN with its path. macOS only lets codesign use a key in a keychain while its user is logged
+# in, which the user that builds the releases never is.
+#
 # For a release: VERSION, BUILD_NUMBER (updates go by this one), UNIVERSAL=1 for Intel Macs too, and
 # TIMESTAMP=1, which Apple needs to notarize it.
 set -eu
@@ -94,6 +99,19 @@ cat > "$app/Contents/Library/LaunchAgents/com.larspehrsson.turnbacktime.schedule
   <key>Nice</key><integer>5</integer>
 </dict></plist>
 PLIST
+
+if [ -n "${SIGN_P12:-}" ]; then
+  # rcodesign would keep the entitlements of Sparkle's own signatures, which codesign doesn't below.
+  for part in Autoupdate Updater.app XPCServices/Installer.xpc; do
+    codesign --remove-signature "$app/Contents/Frameworks/Sparkle.framework/Versions/B/$part"
+  done
+  # Everything inside the app too. The tool gets the same identifier as the app, see below.
+  "${RCODESIGN:-rcodesign}" sign --p12-file "$SIGN_P12" --p12-password-file "$SIGN_P12_PASSWORD" --for-notarization \
+    --binary-identifier Contents/Helpers/turnback:com.larspehrsson.turnbacktime "$app"
+  codesign --verify --deep --strict "$app"
+  echo "Built $app, version $version ($number)"
+  exit
+fi
 
 # Without a certificate, the app couldn't load its own framework with the hardened runtime.
 if [ "$identity" = - ]; then runtime=""; else runtime="--options runtime"; fi

@@ -4,6 +4,9 @@
 #
 # Apple notarizes both when NOTARY_KEY_PATH, NOTARY_KEY_ID and NOTARY_ISSUER are set (a key from App
 # Store Connect), or NOTARY_PROFILE (made with: xcrun notarytool store-credentials).
+#
+# With SIGN_P12 (see build-app.sh) the .dmg itself isn't signed, because macOS doesn't accept
+# rcodesign's signatures on those. It is notarized all the same, and the app in it is signed.
 set -eu
 cd "$(dirname "$0")/.."
 app=build/TurnBackTime.app
@@ -41,12 +44,16 @@ ln -s /Applications "$temp/dmg/Applications"
 dmg="dist/TurnBackTime-$version.dmg"
 # On GitHub's machines, something else sometimes holds on to the new disk image for a moment.
 for attempt in 1 2 3; do
-  if hdiutil create -quiet -volname TurnBackTime -srcfolder "$temp/dmg" -ov -format UDZO "$dmg"; then break; fi
+  rm -f "$dmg"
+  if diskutil image create from -h > /dev/null 2>&1; then
+    # What replaces hdiutil on newer versions of macOS.
+    if diskutil image create from --format UDZO --volumeName TurnBackTime "$temp/dmg" "$dmg" > /dev/null; then break; fi
+  elif hdiutil create -quiet -volname TurnBackTime -srcfolder "$temp/dmg" -ov -format UDZO "$dmg"; then break; fi
   [ "$attempt" -lt 3 ] || exit 1
   sleep 5
 done
 if [ $# -gt 0 ]; then
-  codesign --force --timestamp -s "$SIGN_IDENTITY" "$dmg"
+  if [ -z "${SIGN_P12:-}" ]; then codesign --force --timestamp -s "$SIGN_IDENTITY" "$dmg"; fi
   notarize "$dmg" "$@"
   xcrun stapler staple "$dmg"
 fi

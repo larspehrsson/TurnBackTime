@@ -113,6 +113,11 @@ final class AppTests: XCTestCase {
     }
 
     @MainActor func testFinderServices() throws {
+        // The user that builds the releases never logs in, and has no pasteboard to hand over files with.
+        var session = SecuritySessionId(), attributes = SessionAttributeBits()
+        guard SessionGetInfo(callerSecuritySession, &session, &attributes) == errSecSuccess, attributes.contains(.sessionHasGraphicAccess) else {
+            throw XCTSkip("needs a user who is logged in")
+        }
         let model = try makeBackup(), app = AppModel(home: model.home)
         let backup = try XCTUnwrap(app.selected)
         let delegate = AppDelegate()
