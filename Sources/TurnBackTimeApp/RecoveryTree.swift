@@ -75,7 +75,11 @@ struct RecoveryTree: NSViewRepresentable {
     func updateNSView(_ view: NSScrollView, context: Context) {
         let old = context.coordinator.parent
         context.coordinator.parent = self
-        if old.moment != moment || old.search != search || old.generation != generation { context.coordinator.reload() }
+        if old.moment != moment || old.search != search {
+            context.coordinator.reload()
+        } else if old.generation != generation {
+            context.coordinator.keepingPlace { context.coordinator.reload() }
+        }
         revealIfAsked(context.coordinator)
     }
 
@@ -125,6 +129,21 @@ struct RecoveryTree: NSViewRepresentable {
                 }
                 reopen(top)
             }
+            selectionChanged()
+        }
+
+        /// Selects the same files again after a change, with the same ones in view.
+        func keepingPlace(_ change: () -> Void) {
+            guard let tree, let clip = tree.enclosingScrollView?.contentView else { return change() }
+            func path(_ row: Int) -> String? { (tree.item(atRow: row) as? RecoveryNode)?.path }
+            let selected = Set(tree.selectedRowIndexes.compactMap(path)), first = tree.rows(in: tree.visibleRect).location
+            let place = clip.bounds.origin, top = path(first), above = place.y - tree.rect(ofRow: first).minY
+            change()
+            let rows = (0..<tree.numberOfRows).map(path)
+            tree.selectRowIndexes(IndexSet(rows.indices.filter { rows[$0].map(selected.contains) == true }), byExtendingSelection: false)
+            let row = top.flatMap { rows.firstIndex(of: $0) }
+            clip.scroll(to: NSPoint(x: place.x, y: row.map { tree.rect(ofRow: $0).minY + above } ?? place.y))
+            tree.enclosingScrollView?.reflectScrolledClipView(clip)
             selectionChanged()
         }
 
@@ -320,6 +339,8 @@ struct RecoveryTree: NSViewRepresentable {
             menu.removeAllItems()
             parent.backup.checkDrive()  // for the next time; a menu can't wait
             guard let tree, tree.clickedRow >= 0, let node = tree.item(atRow: tree.clickedRow) as? RecoveryNode else { return }
+            // As in Finder, so that you see afterwards which one it was.
+            if !tree.isRowSelected(tree.clickedRow) { tree.selectRowIndexes([tree.clickedRow], byExtendingSelection: false) }
             fill(menu, for: node)
         }
 

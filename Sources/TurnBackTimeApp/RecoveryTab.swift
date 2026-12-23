@@ -7,6 +7,8 @@ struct RecoveryTab: View {
     @State private var moment = Moment.everything
     @State private var search = ""
     @State private var selected: [RecoveryNode] = []
+    /// What went wrong in the window with all versions. Shown once that is closed.
+    @State private var problem: Message?
 
     var body: some View {
         if backup.runs.isEmpty && backup.others.isEmpty {
@@ -56,7 +58,11 @@ struct RecoveryTab: View {
         }
         .onChange(of: backup.viewing) { moment = .everything; selected = [] }
         .onAppear { backup.checkDrive() }
-        .sheet(item: $backup.showing) { VersionsSheet(backup: backup, path: $0.path) }
+        .sheet(item: $backup.showing, onDismiss: {
+            guard let message = problem else { return }
+            problem = nil
+            DispatchQueue.main.async { backup.message = message }  // it is still closing
+        }) { VersionsSheet(backup: backup, path: $0.path, problem: $problem) }
     }
 
     private func title(_ moment: Moment) -> String {
@@ -89,6 +95,7 @@ struct RecoveryTab: View {
 struct VersionsSheet: View {
     @ObservedObject var backup: BackupModel
     var path: String
+    var problem: Binding<Message?> = .constant(nil)
     @State private var versions: [VersionInfo] = []
     @State private var selected: Int64?
     @Environment(\.dismiss) private var dismiss
@@ -123,7 +130,7 @@ struct VersionsSheet: View {
             HStack {
                 Button("Open a Copy") { act { backup.openCopy(of: path, version: $0) } }.disabled(!canRecover)
                 if backup.canCompare(path) {
-                    Button("Compare") { act { id in versions.first { $0.id == id }.map { backup.compare(path, version: $0) } } }
+                    Button("Compare") { versions.first { $0.id == selected }.map { backup.compare(path, version: $0) } }  // stays open, for the next one
                         .disabled(!canRecover).help("Compare this version with the file that is on this Mac now")
                 }
                 Spacer()
@@ -142,6 +149,13 @@ struct VersionsSheet: View {
             selected = versions.first?.id
             backup.checkDrive()
         }
+        .onChange(of: backup.message?.id) {
+            // The window behind this one can only show it when this one is gone.
+            guard let message = backup.message, backup.showing != nil else { return }
+            (problem.wrappedValue, backup.message) = (message, nil)
+            dismiss()
+        }
+        .onChange(of: backup.askPassword != nil) { _, asks in if asks { dismiss() } }
         .onChange(of: backup.isAway) { _, away in
             // Start with one that can be recovered now.
             if away == true, !canRecover, let first = versions.first(where: \.isOnThisMac) { selected = first.id }

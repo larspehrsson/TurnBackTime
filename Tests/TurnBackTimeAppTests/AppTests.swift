@@ -265,6 +265,58 @@ final class AppTests: XCTestCase {
         XCTAssertFalse(model.canCompare(path))
     }
 
+    @MainActor func testRecoveryKeepsItsPlace() throws {
+        let model = try makeBackup(), saved = UserDefaults.standard.string(forKey: "tab"), seen = root + "/seen"
+        for i in 100..<300 { try write("folder/\(i).txt", "\(i)") }
+        model.backUp()
+        wait("backup") { !model.isBusy }
+        UserDefaults.standard.set("Recovery", forKey: "tab")
+        defer { UserDefaults.standard.set(saved, forKey: "tab") }
+        let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 800, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: BackupView(backup: model).environmentObject(AppModel(home: model.home)))
+        window.orderBack(nil)
+        defer { window.close() }
+        func find(_ view: NSView?) -> NSOutlineView? { view as? NSOutlineView ?? view?.subviews.lazy.compactMap(find).first }
+        wait("tree") { find(window.contentView)?.numberOfRows ?? 0 > 0 }
+        let outline = try XCTUnwrap(find(window.contentView))
+        _ = node(outline, "file.txt")
+        func path(_ row: Int) -> String { (outline.item(atRow: row) as? RecoveryNode)?.path ?? "none" }
+        func row(_ name: String) throws -> Int { try XCTUnwrap((0..<outline.numberOfRows).first { path($0) == source + "/folder/" + name }) }
+        outline.scrollRowToVisible(try row("250.txt"))
+        outline.selectRowIndexes([try row("248.txt")], byExtendingSelection: false)
+        RunLoop.main.run(until: Date() + 0.2)
+        func place() -> [String] { [path(outline.rows(in: outline.visibleRect).location), path(outline.selectedRow)] }
+        let before = place()
+        XCTAssertEqual(before[1], source + "/folder/248.txt")
+        XCTAssertNotEqual(before[0], path(0))
+
+        // Comparing, also from the window with all versions, which stays open.
+        FileManager.default.createFile(atPath: root + "/tool", contents: Data("#!/bin/sh\ntouch '\(seen)'\n".utf8), attributes: [.posixPermissions: 0o755])
+        model.showing = .init(path: before[1])
+        wait("versions") { window.attachedSheet != nil }
+        let sheet = window.attachedSheet
+        model.compare(before[1], version: try XCTUnwrap(model.repo.versions(of: before[1]).first), with: .at(root + "/tool"))
+        wait("compared") { FileManager.default.fileExists(atPath: seen) && !model.isBusy }
+        RunLoop.main.run(until: Date() + 0.3)
+        XCTAssertEqual(place(), before)
+        XCTAssertTrue(window.attachedSheet === sheet)
+        var shown: [String] = []
+        let watch = model.$message.sink { if let m = $0 { shown.append(m.title + (window.attachedSheet == nil ? ", alone" : ", behind")) } }
+        model.compare(before[1], version: try XCTUnwrap(model.repo.versions(of: before[1]).first), with: nil)
+        wait("a problem is shown when the window is gone") { shown.last == "No program to compare files with, alone" }
+        withExtendedLifetime(watch) {}
+        XCTAssertNil(model.showing)
+
+        // A backup that adds rows above it.
+        for i in 0..<30 { try write("folder/0 \(i).txt", "new") }
+        model.backUp()
+        wait("backup") { !model.isBusy }
+        RunLoop.main.run(until: Date() + 0.5)
+        XCTAssertNoThrow(try row("0 7.txt"))
+        XCTAssertEqual(place(), before)
+    }
+
     @MainActor func testWhatList() throws {
         let model = try makeBackup()
         func add(_ name: String, _ size: Int) throws {

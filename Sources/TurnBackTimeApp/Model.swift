@@ -308,7 +308,8 @@ final class BackupModel: ObservableObject, Identifiable {
             }
             DispatchQueue.main.async {
                 self.work = nil
-                self.refresh()
+                // Taking something out of the backup doesn't change what is in it.
+                if case .restore = initial {} else { self.refresh() }
                 switch result {
                 case .success(let value): then(value)
                 case .failure(is Cancelled): break
