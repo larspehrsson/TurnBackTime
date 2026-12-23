@@ -25,6 +25,7 @@ final class Database {
             throw error
         }
         sqlite3_busy_timeout(handle, 10_000)
+        try script("PRAGMA trusted_schema=OFF")
     }
 
     deinit { close() }

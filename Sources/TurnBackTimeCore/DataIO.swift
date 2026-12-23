@@ -172,7 +172,8 @@ final class DataReader {
         let place = "\(DataFile.name(location.file)) at \(location.offset)"
         guard let header = RecordHeader(try bytes(at: location, count: RecordHeader.size)), header.type == type
         else { throw BackupError("Damaged record in \(place)") }
-        guard header.storedLength < 1 << 32, header.rawLength < 1 << 32 else { throw BackupError("Damaged record in \(place)") }
+        // The header can be made without the key. A list has one large item at most, and this is a file of 200 TB.
+        guard header.storedLength < 1 << 29, header.rawLength < 1 << 29 else { throw BackupError("Damaged record in \(place)") }
         let payload = try bytes(at: Location(file: location.file, offset: location.offset + Int64(RecordHeader.size)),
                                 count: Int(header.storedLength))
         guard let content = try? cipher.unpack(header, payload) else { throw BackupError("Damaged data in \(place)") }

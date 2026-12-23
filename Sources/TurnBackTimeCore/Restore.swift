@@ -41,6 +41,7 @@ public final class Restore {
         let r = Restore(repo, overwrite: overwrite, progress: progress)
         let (node, path) = try repo.find(path)
         let name = (path as NSString).lastPathComponent
+        guard name == "/" || Catalog.isName(name) else { throw BackupError("“\(name)” can't be the name of a file") }
         let target = folder.map { name == "/" ? $0 : Disk.join($0, name) } ?? path
 
         var version: VersionRow?
@@ -124,6 +125,7 @@ public final class Restore {
         }
         let children = try catalog.db.query("SELECT id, name FROM nodes WHERE parent=? ORDER BY id", [.int(node)]) { ($0.int(0), $0.text(1)) }
         for (child, name) in children {
+            guard Catalog.isName(name) else { try fail(target, "something in it is called “\(name)”, which can't be the name of a file", nil); continue }
             let path = Disk.join(target, name)
             if let v = try visible(child) {
                 if v.kind == .folder { try restoreFolder(child, v, to: path) } else { try restore(v, to: path) }

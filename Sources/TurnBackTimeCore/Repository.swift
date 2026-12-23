@@ -78,6 +78,7 @@ public final class Repository {
             try home.keys.save(master, for: info.id, name: config.name)
         }
         guard mkdir(config.destination, 0o700) == 0 else { throw BackupError.posix("Can't create", config.destination) }
+        forgetWhatItWas(home, config.name)
         do {
             try Disk.writeAtomically(JSON.encoder(pretty: true).encode(info), to: Disk.join(config.destination, RepositoryInfo.fileName))
             try Disk.writeAtomically(cipher.sealSettings(JSON.encoder(pretty: true).encode(config)), to: Disk.join(config.destination, settingsName))
@@ -110,7 +111,9 @@ public final class Repository {
         var config = try JSON.decoder().decode(BackupConfig.self, from: cipher.openSettings(data))
         config.destination = destination
         config.share = share ?? NetworkShare.containing(destination)
+        config.schedule = nil  // turned on by the user, on the Mac it is for
         guard !Disk.exists(home.configPath(config.name)) else { throw BackupError("There already is a backup called \"\(config.name)\" on this Mac") }
+        forgetWhatItWas(home, config.name)
         try home.save(config)
         do {
             let repo = try Repository(config, home: home)
@@ -206,7 +209,7 @@ public final class Repository {
     /// Checks that the share is there and holds a backup we understand and can decrypt.
     func openShare() throws {
         try connectShare()
-        let new = try Self.readInfo(directory)
+        let new = try readOurInfo()
         if new.id != info.id || cipher.isOn != (new.encryption != "none") {
             cipher = try Self.openCipher(new, password: nil, home: home, name: config.name)
         }
@@ -219,6 +222,21 @@ public final class Repository {
         }
         let saved = try JSON.encoder().encode(info)
         if FileManager.default.contents(atPath: savedInfoPath) != saved { try Disk.writeAtomically(saved, to: savedInfoPath) }
+    }
+
+    /// Another backup in the place of ours could be an old one with a weak password, or simply
+    /// another drive. Nothing of it may replace what this Mac knows, and nothing may be added to it.
+    private func readOurInfo() throws -> RepositoryInfo {
+        let new = try Self.readInfo(directory)
+        let mark = FileManager.default.contents(atPath: Self.encryptedMark(home, config.name)).flatMap { UUID(uuidString: String(decoding: $0, as: UTF8.self)) }
+        guard let ours = savedInfo()?.id ?? mark, ours != new.id else { return new }
+        throw BackupError("What is at \(directory) is another backup than the one this Mac uses. If you want to use that one, delete “\(config.name)” on this Mac, and add it again as an existing backup")
+    }
+
+    /// Left behind when connecting to a backup didn't work out.
+    private static func forgetWhatItWas(_ home: Home, _ name: String) {
+        unlink(encryptedMark(home, name))
+        unlink(home.folder(name) + "/repository.json")
     }
 
     /// Is there when the backup is encrypted. Someone replacing it by a plain one must not get our
@@ -271,7 +289,7 @@ public final class Repository {
         let new: RepositoryInfo
         do {
             try connectShare()
-            new = try Self.readInfo(directory)
+            new = try readOurInfo()
         } catch {
             guard isAway(error), let saved = savedInfo() else { throw error }
             new = saved
@@ -639,6 +657,8 @@ public final class Repository {
 
     func synchronize(log: (String) -> Void) throws {
         do { try catchUp(log: log) } catch is WentElsewhere {
+            // Without `salvaging`: what is written next would leave out for good, and for every
+            // computer, what couldn't be read just now.
             log("The backup was reorganised. Loading the catalog again")
             try loadFromShare(log: log)
         }
@@ -653,12 +673,29 @@ public final class Repository {
         let newest = try newestCommit(reader, files: files, after: head)
         guard isKnown else {
             // Never go back to something older by ourselves.
-            if let newest, newest.0.sequence > head.sequence { throw WentElsewhere() }
-            throw mismatch
+            guard let (trailer, file) = newest, trailer.sequence > head.sequence else { throw mismatch }
+            try check(trailer, in: file, reader)
+            throw WentElsewhere()
         }
         guard let (trailer, file) = newest else { return }
         log("Catching up with the share")
-        try replay(reader, to: trailer, in: file, from: head)
+        do { try replay(reader, to: trailer, in: file, from: head) } catch {
+            if error is WentElsewhere { throw error }
+            throw unreadable(error)
+        }
+    }
+
+    /// A trailer can be made without the key, so its commit has to say the same.
+    func check(_ trailer: Trailer, in file: Int, _ reader: DataReader) throws {
+        do {
+            guard try readCommit(reader, Location(file: file, offset: trailer.commitOffset)).sequence == trailer.sequence else { throw mismatch }
+        } catch { throw unreadable(error) }
+    }
+
+    /// Going on without what can't be read is for the user to decide, except when the drive was the problem.
+    private func unreadable(_ error: Error) -> Error {
+        if let error = error as? BackupError, error.code != nil || error.message.contains("turnback rebuild") { return error }
+        return BackupError("The lists on the share can't be read (\(error)). To go on with what is still good, run: turnback rebuild --backup \"\(config.name)\"")
     }
 
     /// Applies every commit after `head`, or everything since the last full list.
@@ -679,7 +716,7 @@ public final class Repository {
         }
         if !oldest.full, head.sequence > 0, oldest.previous != head.commit { throw WentElsewhere() }
         try transaction {
-            if oldest.full { try catalog.clear() }
+            if oldest.full || head.sequence == 0 { try catalog.clear() }
             for (c, _) in commits.reversed() { try apply(c, reader) }
             try catalog.setHead(.init(sequence: trailer.sequence, commit: newest,
                                       end: Location(file: file, offset: trailer.ownOffset + Int64(Trailer.size))))
@@ -714,14 +751,15 @@ public final class Repository {
         try lockHere()  // only reads the share, so others can go on
         defer { endWriting() }
         if try catalog.base() != nil { try moveWaitingAside() }
-        try loadFromShare(log: log)
+        try loadFromShare(salvaging: true, log: log)
         guard isMoved else { return }
         unlock()
         try beginWriting(log: log)
         try finishWriting()
     }
 
-    func loadFromShare(log: (String) -> Void) throws {
+    /// With `salvaging`, lists that are damaged are left out. Otherwise what this Mac knows stays as it is then.
+    func loadFromShare(salvaging: Bool = false, log: (String) -> Void) throws {
         let reader = self.reader
         let files = try dataFiles()
 
@@ -737,14 +775,14 @@ public final class Repository {
                 log("The catalog on the share can't be used (\(error)). Rebuilding from the data files")
             }
         }
-        try transaction { try catalog.clear() }
         guard let (trailer, file) = try newestCommit(reader, files: files, after: .empty) else {
-            if files.isEmpty { return }
+            if files.isEmpty { return try transaction { try catalog.clear() } }
             throw BackupError("No finished backup was found on the share")
         }
         do {
             try replay(reader, to: trailer, in: file, from: .empty)
         } catch {
+            if !salvaging || (error as? BackupError)?.code != nil { throw unreadable(error) }
             log("The lists are damaged (\(error)). Searching all data files, which can take a while")
             try salvage(reader, files: files, newest: trailer, in: file)
         }
@@ -762,7 +800,9 @@ public final class Repository {
         }
         do {
             let incoming = try Catalog(path: temp).db  // also brings an older one up to date
-            guard try incoming.query("PRAGMA integrity_check", [], { $0.text(0) }) == ["ok"] else { throw BackupError("it is damaged") }
+            guard try incoming.query("PRAGMA integrity_check", [], { $0.text(0) }) == ["ok"],
+                try incoming.number("SELECT count(*) FROM sqlite_master WHERE type NOT IN ('table', 'index') OR sql LIKE 'CREATE VIRTUAL%'") == 0,
+                try incoming.number("SELECT count(*) FROM nodes WHERE name IN ('', '.', '..') OR instr(name, '/') > 0") == 0 else { throw BackupError("it is damaged") }
         }
         try catalog.db.run("ATTACH DATABASE ? AS incoming", [.text(temp)])
         defer { try? catalog.db.script("DETACH DATABASE incoming") }
@@ -777,13 +817,20 @@ public final class Repository {
     /// Last resort, when a commit in the middle is damaged: read every record header in every
     /// data file and use each commit that is still readable.
     private func salvage(_ reader: DataReader, files: [Int: Int64], newest: Trailer, in file: Int) throws {
+        /// Nil when it is damaged. A drive that doesn't answer is no reason to leave anything out.
+        func readable<T>(_ read: (DataReader) throws -> T) throws -> T? {
+            do { return try read(reader) } catch {
+                if (error as? BackupError)?.code != nil { throw error }
+                return try? read(self.reader)  // a new one, in case something went wrong on the way
+            }
+        }
         var found: [Int64: Commit] = [:]
         for (number, size) in files.sorted(by: { $0.key < $1.key }) {
             var offset = DataFile.headerSize
             while offset + Int64(RecordHeader.size) <= size {
                 let here = Location(file: number, offset: offset)
                 if let h = RecordHeader(try reader.bytes(at: here, count: RecordHeader.size)) {
-                    if h.type == .commit, let c = try? readCommit(reader, here) { found[c.sequence] = c }
+                    if h.type == .commit, let c = try readable({ try readCommit($0, here) }) { found[c.sequence] = c }
                     offset += Int64(RecordHeader.size) + h.storedLength
                     continue
                 }
@@ -804,7 +851,7 @@ public final class Repository {
             try catalog.clear()
             for c in usable {
                 for list in c.lists {
-                    guard let content = try? reader.record(at: list, expecting: .list).content else { continue }
+                    guard let content = try readable({ try $0.record(at: list, expecting: .list).content }) else { continue }
                     for line in content.split(separator: 10) {
                         try catalog.apply(JSON.decoder().decode(Entry.self, from: Data(line)))
                     }
@@ -812,6 +859,13 @@ public final class Repository {
                 if let run = c.run { try catalog.put(run) }
             }
             // Versions whose data or folder was described in a lost list can't be used.
+            try catalog.db.run("""
+                DELETE FROM nodes WHERE id NOT IN (
+                    WITH RECURSIVE tree(id) AS (
+                        SELECT id FROM nodes WHERE parent IN (0, \(Catalog.aboveRoots)) UNION ALL SELECT n.id FROM nodes n JOIN tree t ON n.parent=t.id)
+                    SELECT id FROM tree)
+                """)
+            try catalog.db.run("DELETE FROM versions WHERE node NOT IN (SELECT id FROM nodes)")
             try catalog.db.run("DELETE FROM versions WHERE id IN (SELECT c.version FROM chunks c LEFT JOIN objects o ON o.id=c.object WHERE o.id IS NULL)")
             try catalog.db.run("DELETE FROM chunks WHERE version NOT IN (SELECT id FROM versions)")
             try catalog.db.run("UPDATE versions SET metadata=NULL WHERE metadata NOT IN (SELECT id FROM objects)")

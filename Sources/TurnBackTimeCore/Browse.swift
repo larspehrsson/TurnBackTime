@@ -195,7 +195,7 @@ extension Repository {
         // computers they are left out here.
         let id = try shown()?.id ?? 0, alone = try catalog.computers().count < 2
         return try catalog.db.query("""
-            \(Self.browseColumns)\(join) AND n.name LIKE ?\(values.count + 1) ESCAPE '\\'
+            \(Self.browseColumns)\(join) AND n.name LIKE ?\(values.count + 1) ESCAPE '\\' AND n.parent<>\(Catalog.aboveRoots)
             AND (\(alone ? "1" : "0") OR (SELECT computer FROM runs WHERE id=v.created_run)=?\(values.count + 2)) ORDER BY n.name LIMIT \(limit)
             """, values + [.text("%\(pattern)%"), .int(id)]) { Self.item($0, moment) }.map { ($0, try path(of: $0.node)) }
     }

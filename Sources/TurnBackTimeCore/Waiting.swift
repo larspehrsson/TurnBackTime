@@ -146,6 +146,7 @@ extension Repository {
         let same = try hasCommit(base, share, files)
         let newest = try newestCommit(share, files: files, after: base)
         guard same || (newest?.0.sequence ?? 0) > base.sequence else { throw mismatch }
+        if !same, let (trailer, file) = newest { try check(trailer, in: file, share) }
         var commits: [Catalog.Head]
         do { commits = try waitingCommits(local, after: base) } catch {
             throw BackupError("What was waiting on this Mac is damaged (\(error)). To go on with what is still good, run: turnback rebuild --backup \"\(config.name)\"")
@@ -154,6 +155,7 @@ extension Repository {
         if tookOver && newest == nil {
             // Its place can still be written to by the computer that we took over from.
             try moveWaitingAside()
+            try transaction { try catalog.clear() }
             return try loadFromShare(log: log)
         }
         if let (trailer, file) = newest {
@@ -170,6 +172,7 @@ extension Repository {
             } else {
                 log("The backup changed in the meantime. Adding what was waiting on this Mac to it")
                 try moveWaitingAside()
+                try transaction { try catalog.clear() }
                 return try loadFromShare(log: log)
             }
         }

@@ -389,13 +389,12 @@ public final class Backup {
             return
         }
         let siblings = Set(names)
-        var known: [String: Catalog.Child] = [:]
-        if node >= 0 { for c in try catalog.children(of: node) { known[c.name] = c } }
+        let known = node >= 0 ? try catalog.children(of: node) : []
         var present: Set<Int64> = []
 
-        for name in names {
+        for (name, match) in zip(names, Self.match(names, known.map(\.name))) {
             let childPath = Disk.join(path, name)
-            let existing = known[name]
+            let existing = match.map { known[$0] }
             var s = stat()
             guard lstat(childPath, &s) == 0 else {
                 if errno == ENOENT { continue }  // deleted just now
@@ -428,7 +427,7 @@ public final class Backup {
             if let n = existing?.node { present.insert(n) }
             try visit(childPath, name: name, parent: node, info: s, existing: existing, relative: childRelative, device: device)
         }
-        for c in known.values where !present.contains(c.node) {
+        for c in known where !present.contains(c.node) {
             let childPath = Disk.join(path, c.name)
             if aboveScanned.contains(childPath) {
                 // Left out itself, but something in it was scanned on its own.
@@ -438,6 +437,22 @@ public final class Backup {
                 try remove(c.node)
             }
         }
+    }
+
+    /// Which of the known names each name is. To Swift and to most disks, "é" is the same however it
+    /// is written. Some network drives can have both next to each other.
+    static func match(_ names: [String], _ known: [String]) -> [Int?] {
+        let places = Dictionary(zip(known, known.indices), uniquingKeysWith: { a, _ in a })
+        if places.count == known.count, Set(names).count == names.count { return names.map { places[$0] } }
+        let exact = Dictionary(zip(known.map { Data($0.utf8) }, known.indices), uniquingKeysWith: { a, _ in a })
+        var result = names.map { exact[Data($0.utf8)] }
+        var free = Set(known.indices).subtracting(result.compactMap { $0 })
+        for (i, name) in names.enumerated() where result[i] == nil {
+            guard let place = free.filter({ known[$0] == name }).min() else { continue }
+            result[i] = place
+            free.remove(place)
+        }
+        return result
     }
 
     private func visit(_ path: String, name: String, parent: Int64, info: stat, existing: Catalog.Child?,

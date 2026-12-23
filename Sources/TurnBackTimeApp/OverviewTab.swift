@@ -255,6 +255,8 @@ private struct CleanupPage: View {
 private struct ConnectionPage: View {
     @ObservedObject var backup: BackupModel
     @Binding var config: BackupConfig
+    /// Stays when the login is forgotten, so that another one can be entered.
+    @State private var share: NetworkShare?
     @State private var user = ""
     @State private var password = ""
     @State private var result: String?
@@ -263,7 +265,7 @@ private struct ConnectionPage: View {
 
     var body: some View {
         Form {
-            if let share = backup.share {
+            if let share = backup.share ?? share {
                 Section {
                     LabeledContent("Network drive", value: share.address)
                     TextField("User name", text: $user)
@@ -299,7 +301,7 @@ private struct ConnectionPage: View {
             }
         }
         .formStyle(.grouped)
-        .onAppear { user = backup.share?.user ?? "" }
+        .onAppear { (share, user) = (backup.share, backup.share?.user ?? "") }
     }
 
     private func save(_ share: NetworkShare) {

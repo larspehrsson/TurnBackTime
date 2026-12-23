@@ -189,6 +189,18 @@ final class AppTests: XCTestCase {
         wait("everything") { again.size(of: home) == .init(bytes: 1 + 20 + 300 + 4000 + 650_000 + 7_080_000) }
     }
 
+    @MainActor func testCopiesThatWereOpened() throws {
+        let old = root + "/copies/" + UUID().uuidString, new = root + "/copies/" + UUID().uuidString, other = root + "/copies/other"
+        for f in [old, new, other] { try FileManager.default.createDirectory(atPath: f, withIntermediateDirectories: true) }
+        for f in [old, other] { try FileManager.default.setAttributes([.creationDate: Date() - 2 * 86400], ofItemAtPath: f) }
+        BackupModel.removeOldCopies(in: root + "/copies")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root + "/copies").count, 2)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: old))
+        try write("tool", "#!/bin/sh")
+        BackupModel.quarantine(source + "/tool")
+        XCTAssertGreaterThan(getxattr(source + "/tool", "com.apple.quarantine", nil, 0, 0, 0), 20)
+    }
+
     @MainActor func testWhatList() throws {
         let model = try makeBackup()
         func add(_ name: String, _ size: Int) throws {

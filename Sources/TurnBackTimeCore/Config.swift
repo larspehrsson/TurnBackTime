@@ -140,7 +140,7 @@ public struct Home {
         let file = folder("machine-id")
         if let data = FileManager.default.contents(atPath: file) { return String(decoding: data, as: UTF8.self) }
         let id = UUID().uuidString
-        try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try Disk.writeAtomically(Data(id.utf8), to: file)
         return id
     }

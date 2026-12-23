@@ -416,12 +416,34 @@ final class BackupModel: ObservableObject, Identifiable {
         }, then: then)
     }
 
+    private static let copies = NSTemporaryDirectory() + "TurnBackTime"
+
+    /// Copies that were opened aren't encrypted, so they don't stay. Not right away: they can still be open.
+    static func removeOldCopies(in folder: String = copies, before: Date = Date() - 86400) {
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? [] where UUID(uuidString: name) != nil {
+            let path = folder + "/" + name
+            guard let made = try? FileManager.default.attributesOfItem(atPath: path)[.creationDate] as? Date, made < before else { continue }
+            try? FileManager.default.removeItem(atPath: path)
+        }
+    }
+
+    /// As for a download: macOS asks before it runs a program from another computer.
+    static func quarantine(_ path: String) {
+        let value = Data(String(format: "0083;%08x;TurnBackTime;", Int(Date().timeIntervalSince1970)).utf8)
+        _ = value.withUnsafeBytes { setxattr(path, "com.apple.quarantine", $0.baseAddress, $0.count, 0, XATTR_NOFOLLOW) }
+    }
+
     /// Opens an old version without touching the original.
     func openCopy(of path: String, version: Int64) {
-        let folder = NSTemporaryDirectory() + "TurnBackTime/\(UUID().uuidString)"
+        let folder = Self.copies + "/" + UUID().uuidString, isOfAnother = viewing != nil
+        try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         run([Request(path: path, selection: .version(version))], to: folder, overwrite: false) { report in
-            if report.restored == 1 {
-                NSWorkspace.shared.open(URL(fileURLWithPath: folder + "/" + (path as NSString).lastPathComponent))
+            let copy = folder + "/" + (path as NSString).lastPathComponent
+            if report.restored == 1, let target = try? FileManager.default.destinationOfSymbolicLink(atPath: copy) {
+                self.message = Message(title: "This is a symbolic link", text: "It pointed to \(target). There is nothing in it to open.")
+            } else if report.restored == 1 {
+                if isOfAnother { Self.quarantine(copy) }
+                NSWorkspace.shared.open(URL(fileURLWithPath: copy))
             } else {
                 self.message = Message(title: "This version can't be opened", text: report.failures.joined(separator: "\n"))
             }
@@ -526,8 +548,11 @@ final class StopFlag: @unchecked Sendable {
 
 /// Keeps progress updates from flooding the window.
 final class Throttle: @unchecked Sendable {
+    private let lock = NSLock()
     private var last = Date.distantPast
     func ready() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
         guard Date().timeIntervalSince(last) > 0.15 else { return false }
         last = Date()
         return true

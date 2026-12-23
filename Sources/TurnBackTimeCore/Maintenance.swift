@@ -107,7 +107,7 @@ extension Repository {
             report.bytesAfter -= wasteful.reduce(0) { $0 + files[$1]! - (live[$1] ?? 0) }
             return report
         }
-        guard report.expiredVersions > 0 || !wasteful.isEmpty else { return report }
+        guard removing != nil || report.expiredVersions > 0 || !wasteful.isEmpty else { return report }
 
         // New data must never go into a file that is about to be deleted.
         if !wasteful.isEmpty { try writer!.startNewFile() }

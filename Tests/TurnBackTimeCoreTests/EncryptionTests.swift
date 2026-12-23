@@ -17,6 +17,12 @@ final class EncryptionTests: XCTestCase {
         try FileManager.default.removeItem(atPath: s.destination)
         try FileManager.default.copyItem(atPath: other.destination, toPath: s.destination)
         try s.write("a", "secret")
+        XCTAssertThrowsError(try s.backup()) { XCTAssertTrue("\($0)".contains("another backup"), "\($0)") }
+        // And says that it is ours.
+        let file = URL(fileURLWithPath: s.destination + "/repository.json"), ours = try XCTUnwrap(FileManager.default.contents(atPath: s.home.folder("Test") + "/encrypted"))
+        var info = try JSON.decoder().decode(RepositoryInfo.self, from: Data(contentsOf: file))
+        info.id = try XCTUnwrap(UUID(uuidString: String(decoding: ours, as: UTF8.self)))
+        try JSON.encoder().encode(info).write(to: file)
         XCTAssertThrowsError(try s.backup()) { XCTAssertTrue("\($0)".contains("used to be encrypted"), "\($0)") }
         XCTAssertEqual(try s.dataFiles(), [])
     }

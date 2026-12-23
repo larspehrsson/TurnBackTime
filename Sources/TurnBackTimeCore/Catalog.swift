@@ -307,8 +307,12 @@ final class Catalog {
     }
 
     /// Replays one line of a list from the share.
+    /// Anything else could lead out of the folder that something is restored to.
+    static func isName(_ name: String) -> Bool { !["", ".", ".."].contains(name) && !name.utf8.contains { $0 == UInt8(ascii: "/") || $0 == 0 } }
+
     func apply(_ e: Entry) throws {
         if let n = e.node {
+            guard Self.isName(n.name) else { throw BackupError("Damaged list: “\(n.name)” can't be the name of a file") }
             try db.run("INSERT OR REPLACE INTO nodes VALUES(?,?,?)", [.int(n.id), .int(n.parent), .text(n.name)])
         }
         if let o = e.object {

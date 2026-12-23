@@ -184,7 +184,12 @@ public struct Running: Codable {
         var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
         guard proc_pidpath(process, &path, UInt32(path.count)) > 0 else { return false }
         let name = (String(cString: path) as NSString).lastPathComponent.lowercased()
-        return name.hasPrefix("turnback") || process == getpid()
+        guard name.hasPrefix("turnback") || process == getpid() else { return false }
+        // It can also be the app, or another command. That started later than this backup.
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(process, PROC_PIDTBSDINFO, 0, &info, size) == size else { return true }
+        return Double(info.pbi_start_tvsec) < started.timeIntervalSince1970 + 60
     }
 
     /// Asks it to stop, as the user would.

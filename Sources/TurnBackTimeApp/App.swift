@@ -46,6 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.servicesProvider = self
+        DispatchQueue.global(qos: .utility).async { BackupModel.removeOldCopies() }
         // After an update, macOS otherwise keeps to what the old version said about the actions in Finder.
         NSUpdateDynamicServices()
         Updater.shared.isBusy = { [weak self] in self?.isBusy ?? false }
