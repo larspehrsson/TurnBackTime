@@ -293,20 +293,25 @@ final class AppTests: XCTestCase {
 
         // Comparing, also from the window with all versions, which stays open.
         FileManager.default.createFile(atPath: root + "/tool", contents: Data("#!/bin/sh\ntouch '\(seen)'\n".utf8), attributes: [.posixPermissions: 0o755])
-        model.showing = .init(path: before[1])
-        wait("versions") { window.attachedSheet != nil }
+        let version = try XCTUnwrap(model.repo.versions(of: before[1]).first), hasSheets = Self.isLoggedIn
+        if hasSheets {
+            model.showing = .init(path: before[1])
+            wait("versions") { window.attachedSheet != nil }
+        }
         let sheet = window.attachedSheet
-        model.compare(before[1], version: try XCTUnwrap(model.repo.versions(of: before[1]).first), with: .at(root + "/tool"))
+        model.compare(before[1], version: version, with: .at(root + "/tool"))
         wait("compared") { FileManager.default.fileExists(atPath: seen) && !model.isBusy }
         RunLoop.main.run(until: Date() + 0.3)
         XCTAssertEqual(place(), before)
         XCTAssertTrue(window.attachedSheet === sheet)
-        var shown: [String] = []
-        let watch = model.$message.sink { if let m = $0 { shown.append(m.title + (window.attachedSheet == nil ? ", alone" : ", behind")) } }
-        model.compare(before[1], version: try XCTUnwrap(model.repo.versions(of: before[1]).first), with: nil)
-        wait("a problem is shown when the window is gone") { shown.last == "No program to compare files with, alone" }
-        withExtendedLifetime(watch) {}
-        XCTAssertNil(model.showing)
+        if hasSheets {
+            var shown: [String] = []
+            let watch = model.$message.sink { if let m = $0 { shown.append(m.title + (window.attachedSheet == nil ? ", alone" : ", behind")) } }
+            model.compare(before[1], version: version, with: nil)
+            wait("a problem is shown when the window is gone") { shown.last == "No program to compare files with, alone" }
+            withExtendedLifetime(watch) {}
+            XCTAssertNil(model.showing)
+        }
 
         // A backup that adds rows above it.
         for i in 0..<30 { try write("folder/0 \(i).txt", "new") }
@@ -370,12 +375,15 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(try lines().suffix(13), (1...10).map { "    \($0) left" } + ["    2 more that aren't included…", "  1 file 100", "new new"])
     }
 
-    @MainActor func testFinderServices() throws {
-        // The user that builds the releases never logs in, and has no pasteboard to hand over files with.
+    /// The user that builds the releases never logs in, and has no pasteboard to hand over files with,
+    /// and no windows in front of other windows.
+    private static var isLoggedIn: Bool {
         var session = SecuritySessionId(), attributes = SessionAttributeBits()
-        guard SessionGetInfo(callerSecuritySession, &session, &attributes) == errSecSuccess, attributes.contains(.sessionHasGraphicAccess) else {
-            throw XCTSkip("needs a user who is logged in")
-        }
+        return SessionGetInfo(callerSecuritySession, &session, &attributes) == errSecSuccess && attributes.contains(.sessionHasGraphicAccess)
+    }
+
+    @MainActor func testFinderServices() throws {
+        guard Self.isLoggedIn else { throw XCTSkip("needs a user who is logged in") }
         let model = try makeBackup(), app = AppModel(home: model.home)
         let backup = try XCTUnwrap(app.selected)
         let delegate = AppDelegate()
