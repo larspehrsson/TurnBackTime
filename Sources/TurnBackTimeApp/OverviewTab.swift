@@ -154,34 +154,47 @@ struct SettingsSheet: View {
     }
 }
 
+/// Looks like the other pages, but isn't a form: that scrolls, and the patterns do too.
 private struct ExclusionsPage: View {
     @Binding var config: BackupConfig
     @Binding var patterns: String
 
     var body: some View {
-        Form {
-            Section {
-                Toggle("Leave out folders that can be recreated", isOn: $config.skipRegenerable)
-            } footer: {
-                Text("Such as node_modules, vendor, target and build, but only next to a project file that can recreate them, like package.json or Cargo.toml.")
-                    .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Leave out folders that can be recreated")
+                Spacer()
+                Toggle("Leave out folders that can be recreated", isOn: $config.skipRegenerable).toggleStyle(.switch).controlSize(.mini).labelsHidden()
             }
-            Section {
-                TextEditor(text: $patterns).font(.body.monospaced()).frame(height: 205)
-            } header: {
-                HStack {
-                    Text("Patterns")
-                    Spacer()
-                    Button("Add Developer Folders") { patterns = DeveloperFolders.adding(to: lines).joined(separator: "\n") }
-                        .disabled(DeveloperFolders.adding(to: lines) == lines)
-                        .help("Build output, downloaded packages and editor files of Visual Studio, Go, Swift, Node and Python")
-                }
-            } footer: {
-                Text("One per line, with the rules of .gitignore: *.log, cache/, /only-at-the-top, !keep-this.log\n\nDeveloper folders are matched by name, wherever they are. Remove a line to keep those folders.")
-                    .foregroundStyle(.secondary)
+            .padding(10)
+            .background(box)
+            note("Such as node_modules, vendor, target and build, but only next to a project file that can recreate them, like package.json or Cargo.toml.")
+            HStack {
+                Text("Patterns").font(.headline)
+                Spacer()
+                Button("Add Developer Folders") { patterns = DeveloperFolders.adding(to: lines).joined(separator: "\n") }
+                    .disabled(DeveloperFolders.adding(to: lines) == lines)
+                    .help("Build output, downloaded packages and editor files of Visual Studio, Go, Swift, Node and Python")
             }
+            .padding(.horizontal, 10)
+            .padding(.top, 14)
+            TextEditor(text: $patterns)
+                .font(.body.monospaced())
+                .scrollContentBackground(.hidden)
+                .padding(.vertical, 8)
+                .padding(.leading, 5)
+                .background(box)
+                .frame(maxHeight: .infinity)
+            note("One per line, with the rules of .gitignore: *.log, cache/, /only-at-the-top, !keep-this.log")
+            note("Developer folders are matched by name, wherever they are. Remove a line to keep those folders.")
         }
-        .formStyle(.grouped)
+        .padding(20)
+    }
+
+    private var box: some View { RoundedRectangle(cornerRadius: 10).fill(.quinary.opacity(0.6)) }
+
+    private func note(_ text: String) -> some View {
+        Text(text).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 10)
     }
 
     private var lines: [String] { patterns.split(separator: "\n").map(String.init) }
