@@ -75,14 +75,18 @@ struct AddBackupSheet: View {
         .sheet(isPresented: $connecting) {
             NetworkSheet { new in
                 login = new
-                DispatchQueue.main.async { chooseFolder(new.point) }
+                if let folder = new.folder { use(folder) } else { DispatchQueue.main.async { chooseFolder(new.point) } }
             }
         }
     }
 
     private func chooseFolder(_ start: String?) {
-        destination = BackupModel.chooseFolder(message: "Choose where to keep the backup, such as a folder on a network drive", prompt: "Choose", startingAt: start) ?? destination
-        existing = destination.map(Repository.backups) ?? []
+        use(BackupModel.chooseFolder(message: "Choose where to keep the backup, such as a folder on a network drive", prompt: "Choose", startingAt: start) ?? destination)
+    }
+
+    private func use(_ folder: String?) {
+        destination = folder
+        existing = folder.map(Repository.backups) ?? []
     }
 
     private var hint: String? {
@@ -129,16 +133,22 @@ struct NetworkLogin {
     var tested: Bool
     /// Where the drive shows up on this Mac.
     var point: String
+    /// The folder on it that was part of the address. Nil when there was none.
+    var folder: String?
 }
 
 /// Logs in to a network drive.
 struct NetworkSheet: View {
     var done: (NetworkLogin) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var address = ""
+    @State var address = ""
     @State private var user = NSUserName()
+    /// What we filled in as the user name. Something else was typed, and stays.
+    @State private var suggested = NSUserName()
     @State private var password = ""
-    @State private var problem: String?
+    @State var problem: String?
+    /// Connected, but the folder in the address isn't there.
+    @State var missing: NetworkLogin?
     @State private var busy = false
 
     var body: some View {
@@ -146,23 +156,37 @@ struct NetworkSheet: View {
             Form {
                 Section {
                     TextField("Address", text: $address, prompt: Text("nas/backups"))
+                        .onChange(of: address) {
+                            let new = NetworkShare.user(for: address) ?? NSUserName()
+                            if user == suggested { user = new }
+                            suggested = new
+                        }
                     TextField("User name", text: $user)
                     SecureField("Password", text: $password)
                 } header: { Text("Connect to a network drive") } footer: {
-                    Text("The address is the name of the server and the shared folder. The password is kept in the Keychain of this Mac.").foregroundStyle(.secondary)
+                    Text("The address is the name of the server and the shared folder, and a folder in it if you like. The password is kept in the Keychain of this Mac.").foregroundStyle(.secondary)
                 }
             }
             .formStyle(.grouped)
             HStack {
                 if busy { ProgressView().controlSize(.small) }
-                if let problem { Text(problem).foregroundStyle(.red).lineLimit(3) }
+                if let problem {
+                    Text(problem).foregroundStyle(.red).lineLimit(4).fixedSize(horizontal: false, vertical: true)
+                } else if let missing {
+                    Text("There is no folder “\(missing.share.path)” on \(missing.share.host)/\(missing.share.share) yet.").lineLimit(4).fixedSize(horizontal: false, vertical: true)
+                }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Connect") { connect() }.keyboardShortcut(.defaultAction).disabled(address.isEmpty || user.isEmpty || password.isEmpty || busy)
+                if let missing {
+                    Button("Create Folder") { create(missing) }.keyboardShortcut(.defaultAction).disabled(busy)
+                } else {
+                    Button("Connect") { connect() }.keyboardShortcut(.defaultAction).disabled(address.isEmpty || user.isEmpty || password.isEmpty || busy)
+                }
             }
             .padding(14)
         }
-        .frame(width: 460, height: 290)
+        .frame(width: 460, height: 310)
+        .onChange(of: [address, user, password]) { (missing, problem) = (nil, nil) }
     }
 
     private func connect() {
@@ -171,18 +195,34 @@ struct NetworkSheet: View {
             return
         }
         let password = password
+        run {
+            let (tested, point) = try share.logIn(password: password)
+            var login = NetworkLogin(share: share, password: password, tested: tested, point: point)
+            if !share.path.isEmpty { login.folder = try share.folder(at: point) }
+            return login
+        }
+    }
+
+    private func create(_ login: NetworkLogin) {
+        run {
+            var login = login
+            login.folder = try login.share.createFolder(at: login.point)
+            return login
+        }
+    }
+
+    private func run(_ body: @escaping () throws -> NetworkLogin) {
         busy = true
         problem = nil
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = Result {
-                (try share.check(password: password), try share.connect(password: password))
-            }
+            let result = Result(catching: body)
             DispatchQueue.main.async {
                 busy = false
                 switch result {
-                case .success(let (tested, point)):
+                case .success(let login) where login.folder == nil && !login.share.path.isEmpty: missing = login
+                case .success(let login):
                     dismiss()
-                    done(NetworkLogin(share: share, password: password, tested: tested, point: point))
+                    done(login)
                 case .failure(let error): problem = "\(error)"
                 }
             }

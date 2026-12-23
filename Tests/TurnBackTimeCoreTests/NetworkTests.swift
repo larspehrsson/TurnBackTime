@@ -3,15 +3,51 @@ import XCTest
 
 final class NetworkTests: XCTestCase {
     func testAddresses() {
-        for (text, host, port, share, user) in [
-            ("nas/storage", "nas", nil, "storage", ""), ("smb://nas/storage", "nas", nil, "storage", ""),
-            ("smb://lars@nas.local:4450/My Files/sub", "nas.local", 4450, "My Files", "lars"), (" smb://nas/My%20Files ", "nas", nil, "My Files", ""),
-        ] as [(String, String, Int?, String, String)] {
-            XCTAssertEqual(NetworkShare(address: text), NetworkShare(host: host, port: port, share: share, user: user), text)
+        for (text, host, port, share, user, path) in [
+            ("nas/storage", "nas", nil, "storage", "", ""), ("smb://nas/storage/", "nas", nil, "storage", "", ""),
+            ("smb://lars@nas.local:4450/My Files/sub/a b", "nas.local", 4450, "My Files", "lars", "sub/a b"), (" smb://nas/My%20Files ", "nas", nil, "My Files", "", ""),
+        ] as [(String, String, Int?, String, String, String)] {
+            XCTAssertEqual(NetworkShare(address: text), NetworkShare(host: host, port: port, share: share, user: user, path: path), text)
         }
-        for bad in ["", "nas", "smb://nas", "https://nas/x", "/Volumes/x"] { XCTAssertNil(NetworkShare(address: bad), bad) }
+        for bad in ["", "nas", "smb://nas", "https://nas/x", "/Volumes/x", "nas/storage/../x"] { XCTAssertNil(NetworkShare(address: bad), bad) }
         XCTAssertEqual(NetworkShare(address: "smb://a@nas/x", user: "b")?.user, "b")
         XCTAssertNil(NetworkShare.containing("/Users"))
+    }
+
+    /// macOS connects to a shared folder only once, and says no more than "File exists".
+    func testConnectedInAnotherWay() {
+        let mounts = [(point: "/Volumes/storage", from: "//lars@nas/storage"), (point: "/Volumes/My Files", from: "//guest:@nas/My%20Files"),
+                      (point: "/Volumes/sub", from: "//lars@nas/other/sub")]
+        func obstacle(_ address: String, _ user: String, refused: Bool = false) -> String? {
+            NetworkShare(address: address, user: user)!.obstacle(among: mounts, refused: refused).map { "\($0)" }
+        }
+        XCTAssertNil(obstacle("nas/storage", "lars"))
+        XCTAssertNil(obstacle("NAS/Storage/x", "Lars"))
+        XCTAssertEqual(obstacle("nas/storage/x", "larsp"), "This Mac is already connected to nas/storage as “lars”. Use that user name, or eject it in Finder first")
+        XCTAssertEqual(obstacle("nas/My Files", "lars")?.contains("as a guest"), true)
+        XCTAssertNil(obstacle("nas.local/storage", "lars"), "could be another server")
+        XCTAssertEqual(obstacle("nas.local/storage", "lars", refused: true)?.contains("with the address nas."), true)
+        XCTAssertNil(obstacle("nas/other", "lars"))
+        XCTAssertEqual(obstacle("nas/other", "lars", refused: true)?.contains("in another way"), true)
+
+        for (address, user) in [("nas/storage/x", "lars"), ("nas/new", "lars"), ("eve@nas/storage", "eve"), ("nas", nil), ("other/storage", nil)] {
+            XCTAssertEqual(NetworkShare.user(for: address, among: mounts), user, address)
+        }
+        XCTAssertNil(NetworkShare.user(for: "nas/My Files", among: [mounts[1]]), "a guest isn't a user to suggest")
+    }
+
+    func testFolderInTheAddress() throws {
+        let s = try Sandbox()
+        try s.write("file", "x")
+        var share = NetworkShare(address: "nas/storage/a/b c")!
+        XCTAssertNil(try share.folder(at: s.source))
+        XCTAssertEqual(try share.createFolder(at: s.source), s.source + "/a/b c")
+        XCTAssertEqual(try share.folder(at: s.source), s.source + "/a/b c")
+        share.path = "file"
+        XCTAssertThrowsError(try share.folder(at: s.source)) { XCTAssertTrue("\($0)".contains("is a file"), "\($0)") }
+        XCTAssertThrowsError(try share.createFolder(at: s.source))
+        share.path = ""
+        XCTAssertEqual(try share.folder(at: s.source), s.source)
     }
 
     func testPasswordIsNotInTheSettings() throws {
