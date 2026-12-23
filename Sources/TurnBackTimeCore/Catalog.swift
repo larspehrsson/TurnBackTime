@@ -100,6 +100,21 @@ final class Catalog {
         try setMeta("end", h.end.offset)
     }
 
+    /// What is in the commit that this catalog matches. Nil when that isn't known. An older version
+    /// changes the head and leaves this as it was, so it says which commit it is about.
+    func headHash() throws -> String? {
+        guard let text = try db.query("SELECT value FROM meta WHERE key='commit_hash'", [], { $0.text(0) }).first else { return nil }
+        let about = Self.name(try head())
+        return text.hasPrefix(about) ? String(text.dropFirst(about.count)) : nil
+    }
+
+    func setHead(_ h: Head, hash: String?) throws {
+        try setHead(h)
+        if let hash { try db.run("INSERT OR REPLACE INTO meta VALUES('commit_hash',?)", [.text(Self.name(h) + hash)]) }
+    }
+
+    private static func name(_ h: Head) -> String { "\(h.sequence):\(h.commit.file):\(h.commit.offset):" }
+
     /// While new data waits on this Mac: the last commit that is on the share. Nil when the
     /// share has everything.
     func base() throws -> Head? {

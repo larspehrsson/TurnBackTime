@@ -97,7 +97,7 @@ jobs:
         run: |
           scripts/build-app.sh
           scripts/package.sh
-          lipo -archs build/TurnBackTime.app/Contents/MacOS/TurnBackTime build/TurnBackTime.app/Contents/Helpers/turnback || true
+          for f in MacOS/TurnBackTime Helpers/turnback; do lipo -archs "build/TurnBackTime.app/Contents/$f"; done
           if [ "${RELEASE:-}" = 1 ]; then spctl --assess --type execute --verbose build/TurnBackTime.app; fi
 
       # What installed copies read: the newest version, what changed, and the signature of the ZIP.

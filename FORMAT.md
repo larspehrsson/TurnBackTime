@@ -33,6 +33,9 @@ After that come records, only ever added at the end:
 - **List**: what was added to the catalog, one JSON object per line.
 - **Commit**: JSON with a sequence number, where its lists are and where the previous commit is.
   If `full` is true, its lists hold the entire catalog and nothing earlier is needed.
+  `listHashes` and `previousHash` say what is in those places: the hash from the header of each record, in hex. Without them,
+  an older list of the same backup could be put in the place of another. They are missing in what versions before 0.1.34 wrote,
+  and those versions ignore them.
 
 Right after each commit comes a 64-byte **trailer**: `TBTRAIL1`, repository id, sequence (i64), offset of the
 commit record (i64), its own offset (i64), 12 zero bytes, CRC of the 60 bytes before it.

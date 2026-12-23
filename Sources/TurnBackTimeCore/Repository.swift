@@ -50,7 +50,7 @@ public final class Repository {
 
     private(set) var writer: DataWriter?
     private var listBuffer = Data()
-    private var lists: [Location] = []
+    private var lists: [(place: Location, hash: String)] = []
     private let encoder = JSON.encoder()
     private var localLock: File?
     private var lockToken: String?
@@ -583,7 +583,7 @@ public final class Repository {
 
     private func flushList() throws {
         guard !listBuffer.isEmpty else { return }
-        lists.append(try append(.list, listBuffer))
+        lists.append((try append(.list, listBuffer), cipher.hash(listBuffer).hex))
         listBuffer.removeAll(keepingCapacity: true)
     }
 
@@ -608,15 +608,16 @@ public final class Repository {
         try flushList()
         let head = try catalog.head()
         let commit = Commit(sequence: head.sequence + 1, time: Date(), full: full,
-                            previous: head.sequence == 0 || full ? nil : head.commit, lists: lists, run: run)
+                            previous: head.sequence == 0 || full ? nil : head.commit, lists: lists.map(\.place), run: run,
+                            previousHash: head.sequence == 0 || full ? nil : try catalog.headHash(), listHashes: lists.map(\.hash))
         try confirmLock()
-        let location = try append(.commit, encoder.encode(commit))
+        let content = try encoder.encode(commit), location = try append(.commit, content)
         try writer.appendTrailer(sequence: commit.sequence, commit: location)
-        let firstFile = lists.first?.file ?? location.file
+        let firstFile = lists.first?.place.file ?? location.file
         lists.removeAll()
 
         if failBeforeLocalCommit { throw BackupError("Simulated crash") }
-        try catalog.setHead(.init(sequence: commit.sequence, commit: location, end: writer.position))
+        try catalog.setHead(.init(sequence: commit.sequence, commit: location, end: writer.position), hash: cipher.hash(content).hex)
         try catalog.db.script("COMMIT; BEGIN IMMEDIATE")
         home.setClaim(nil, config.name)
         return firstFile
@@ -628,18 +629,29 @@ public final class Repository {
     func checkLists(_ reader: DataReader) throws -> Int {
         var count = 0
         let head = try catalog.head()
-        var next: Location? = head.sequence > 0 ? head.commit : nil
+        var next: Location? = head.sequence > 0 ? head.commit : nil, hash = try catalog.headHash()
         while let location = next {
-            let c = try readCommit(reader, location)
-            for list in c.lists { _ = try reader.record(at: list, expecting: .list); count += 1 }
-            next = c.full ? nil : c.previous
+            let c = try readCommit(reader, location, hash)
+            for i in c.lists.indices { _ = try readList(reader, c, i); count += 1 }
+            (next, hash) = c.full ? (nil, nil) : (c.previous, c.previousHash)
         }
         return count
     }
 
-    func readCommit(_ reader: DataReader, _ location: Location) throws -> Commit {
-        try JSON.decoder().decode(Commit.self, from: reader.record(at: location, expecting: .commit).content)
+    /// `hash` is what the next commit says that is there.
+    func readCommit(_ reader: DataReader, _ location: Location, _ hash: String? = nil) throws -> Commit {
+        let record = try reader.record(at: location, expecting: .commit)
+        if let hash, record.header.hash.hex != hash { throw Self.replaced(location) }
+        return try JSON.decoder().decode(Commit.self, from: record.content)
     }
+
+    private func readList(_ reader: DataReader, _ c: Commit, _ i: Int) throws -> Data {
+        let record = try reader.record(at: c.lists[i], expecting: .list)
+        if let hashes = c.listHashes, i >= hashes.count || record.header.hash.hex != hashes[i] { throw Self.replaced(c.lists[i]) }
+        return record.content
+    }
+
+    private static func replaced(_ l: Location) -> BackupError { BackupError("Another list than expected in \(DataFile.name(l.file)) at \(l.offset)") }
 
     /// Finds the newest complete commit on the share.
     func newestCommit(_ reader: DataReader, files: [Int: Int64], after known: Catalog.Head) throws -> (Trailer, Int)? {
@@ -715,32 +727,37 @@ public final class Repository {
     /// Applies every commit after `head`, or everything since the last full list.
     private func replay(_ reader: DataReader, to trailer: Trailer, in file: Int, from head: Catalog.Head) throws {
         let newest = Location(file: file, offset: trailer.commitOffset)
-        guard try readCommit(reader, newest).sequence == trailer.sequence else { throw BackupError("The newest list on the share is damaged") }
+        let record = try reader.record(at: newest, expecting: .commit), hash = record.header.hash.hex
+        guard try JSON.decoder().decode(Commit.self, from: record.content).sequence == trailer.sequence else { throw BackupError("The newest list on the share is damaged") }
         var commits: [(Commit, Location)] = []
-        var next: Location? = newest
+        var next: Location? = newest, expected: String? = hash
         while let location = next {
-            let c = try readCommit(reader, location)
+            let c = try readCommit(reader, location, expected)
             if c.sequence <= head.sequence { break }
             commits.append((c, location))
-            next = c.full ? nil : c.previous
+            (next, expected) = c.full ? (nil, nil) : (c.previous, c.previousHash)
         }
         guard let oldest = commits.last?.0, oldest.full || oldest.sequence == head.sequence + 1 else {
             if head.sequence > 0 { throw WentElsewhere() }
             throw BackupError("A list on the share is missing")
         }
-        if !oldest.full, head.sequence > 0, oldest.previous != head.commit { throw WentElsewhere() }
+        if !oldest.full, head.sequence > 0 {
+            if oldest.previous != head.commit { throw WentElsewhere() }
+            // The same place, but not what this Mac has: another computer took over and wrote its own there.
+            if let theirs = oldest.previousHash, let ours = try catalog.headHash(), theirs != ours { throw WentElsewhere() }
+        }
         try transaction {
             if oldest.full || head.sequence == 0 { try catalog.clear() }
             for (c, _) in commits.reversed() { try apply(c, reader) }
             try catalog.setHead(.init(sequence: trailer.sequence, commit: newest,
-                                      end: Location(file: file, offset: trailer.ownOffset + Int64(Trailer.size))))
+                                      end: Location(file: file, offset: trailer.ownOffset + Int64(Trailer.size))), hash: hash)
         }
     }
 
     private func apply(_ c: Commit, _ reader: DataReader) throws {
         let decoder = JSON.decoder()
-        for list in c.lists {
-            for line in try reader.record(at: list, expecting: .list).content.split(separator: 10) {
+        for i in c.lists.indices {
+            for line in try readList(reader, c, i).split(separator: 10) {
                 try catalog.apply(decoder.decode(Entry.self, from: Data(line)))
             }
         }
@@ -864,8 +881,8 @@ public final class Repository {
         try transaction {
             try catalog.clear()
             for c in usable {
-                for list in c.lists {
-                    guard let content = try readable({ try $0.record(at: list, expecting: .list).content }) else { continue }
+                for i in c.lists.indices {
+                    guard let content = try readable({ try readList($0, c, i) }) else { continue }
                     for line in content.split(separator: 10) {
                         try catalog.apply(JSON.decoder().decode(Entry.self, from: Data(line)))
                     }

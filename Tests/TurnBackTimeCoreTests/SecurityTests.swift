@@ -203,6 +203,80 @@ final class SecurityTests: XCTestCase {
         XCTAssertNoThrow(try connect(true))
     }
 
+    /// Records are encrypted, but someone can still put an older one of the same backup in the place of another.
+    func testAnOlderListInThePlaceOfAnother() throws {
+        for what in ["list", "commit"] {
+            let s = try Sandbox()
+            _ = try s.create()
+            var commits: [Location] = []
+            for i in 0..<5 {
+                // Each a bit larger, so that the first one fits in the place of a later one.
+                for n in 0...(i * 8) { try s.write("\(i)-\(n)-" + String(repeating: "x", count: i * 9), "\(i) \(n)") }
+                try s.backup()
+                commits.append(try s.open().catalog.head().commit)
+            }
+            let repo = try s.open()
+            try repo.openShare()
+            let reader = repo.reader
+            XCTAssertGreaterThan(try repo.checkLists(repo.reader), 4)
+            let places = what == "list" ? try commits.map { try repo.readCommit(reader, $0).lists[0] } : commits
+            let old = try reader.record(at: places[0], expecting: what == "list" ? .list : .commit), new = try reader.record(at: places[3], expecting: what == "list" ? .list : .commit)
+            XCTAssertLessThanOrEqual(old.header.storedLength, new.header.storedLength)
+            let f = try File(s.destination + "/data-0001", O_RDWR), bytes = old.header.encoded() + old.payload
+            XCTAssertEqual(bytes.withUnsafeBytes { pwrite(f.fd, $0.baseAddress, $0.count, places[3].offset) }, bytes.count)
+
+            XCTAssertThrowsError(try repo.checkLists(repo.reader), what) { XCTAssertTrue("\($0)".contains("Another list than expected"), "\($0)") }
+            unlink(s.destination + "/catalog")
+            let home = Home(path: s.root + "/home2")
+            func connect(_ salvaging: Bool) throws { _ = try Repository.connect(to: s.destination, password: s.password, as: .new(sources: [s.source]), salvaging: salvaging, home: home) }
+            XCTAssertThrowsError(try connect(false), what) { XCTAssertTrue($0 is ListsUnreadable, "\($0)") }
+            XCTAssertNoThrow(try connect(true), what)
+        }
+    }
+
+    /// Two computers can both have written the next commit in the same place, when one took over from the other.
+    func testAnotherCommitInTheSamePlace() throws {
+        let s = try Sandbox(), a = try SharingTests.Machine("a", s), b = try SharingTests.Machine("b", s)
+        try a.write("file", "a")
+        try a.create()
+        try a.backup()
+        try b.join()
+        try b.write("file", "b")
+        try b.backup()
+        try a.backup()
+        // What this Mac has isn't what was there when the next one was written.
+        let catalog = try a.open().catalog, head = try catalog.head()
+        XCTAssertNotNil(try catalog.headHash())
+        try catalog.setHead(head, hash: String(repeating: "0", count: 64))
+        try catalog.db.run("UPDATE nodes SET name='wrong' WHERE name='file'")
+        try b.write("later", "b")
+        try b.backup()
+        try a.backup()
+        XCTAssertEqual(try a.open().catalog.db.number("SELECT count(*) FROM nodes WHERE name='wrong'"), 0, "all of it is read again")
+        try a.assertRestores()
+        try b.assertRestores()
+    }
+
+    /// An older version doesn't write any of this, and leaves what it doesn't know as it was.
+    func testTogetherWithAnOlderVersion() throws {
+        let s = try Sandbox()
+        _ = try s.create()
+        try s.write("a", "1")
+        try s.backup()
+        let catalog = try s.open().catalog, head = try catalog.head()
+        XCTAssertNotNil(try catalog.headHash())
+        for h in [Catalog.Head(sequence: head.sequence + 1, commit: head.commit, end: head.end), .init(sequence: head.sequence, commit: .init(file: 1, offset: 5), end: head.end)] {
+            try catalog.setHead(h)
+            XCTAssertNil(try catalog.headHash(), "it is about another commit")
+        }
+        try catalog.setHead(head)
+        XCTAssertNotNil(try catalog.headHash())
+        let old = Data(#"{"full":false,"lists":[{"file":1,"offset":64}],"sequence":3,"time":0}"#.utf8)
+        let c = try JSONDecoder().decode(Commit.self, from: old)
+        XCTAssertNil(c.listHashes)
+        XCTAssertNil(c.previousHash)
+    }
+
     func testAnotherBackupBeforeTheFirstOne() throws {
         let s = try Sandbox()
         s.password = nil

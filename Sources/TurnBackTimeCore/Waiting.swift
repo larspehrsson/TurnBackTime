@@ -120,14 +120,14 @@ extension Repository {
     /// The commits that were made here, oldest first.
     private func waitingCommits(_ local: DataReader, after base: Catalog.Head) throws -> [Catalog.Head] {
         var result: [Catalog.Head] = []
-        var next: Location? = try catalog.head().commit
+        var next: Location? = try catalog.head().commit, hash = try catalog.headHash()
         while let location = next {
             guard let h = RecordHeader(try local.bytes(at: location, count: RecordHeader.size)) else { throw BackupError("Damaged record in \(waitingFolder)") }
-            let c = try readCommit(local, location)
+            let c = try readCommit(local, location, hash)
             guard c.sequence > base.sequence else { break }
             let end = location.offset + Int64(RecordHeader.size) + h.storedLength + Int64(Trailer.size)
             result.append(.init(sequence: c.sequence, commit: location, end: Location(file: location.file, offset: end)))
-            next = c.sequence == base.sequence + 1 ? nil : c.previous
+            (next, hash) = c.sequence == base.sequence + 1 ? (nil, nil) : (c.previous, c.previousHash)
         }
         guard result.last?.sequence == base.sequence + 1 else { throw BackupError("A list in \(waitingFolder) is missing") }
         return result.reversed()

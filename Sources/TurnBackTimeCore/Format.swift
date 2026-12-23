@@ -151,6 +151,10 @@ struct Commit: Codable {
     var previous: Location?
     var lists: [Location]
     var run: RunInfo?
+    /// What is supposed to be in these places, so that an older list or commit of the same backup
+    /// can't be put there. Nil from versions that didn't write it.
+    var previousHash: String?
+    var listHashes: [String]?
 }
 
 public struct RunInfo: Codable {

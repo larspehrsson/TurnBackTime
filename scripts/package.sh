@@ -42,14 +42,15 @@ mkdir "$temp/dmg"
 ditto "$app" "$temp/dmg/TurnBackTime.app"
 ln -s /Applications "$temp/dmg/Applications"
 dmg="dist/TurnBackTime-$version.dmg"
-# On GitHub's machines, something else sometimes holds on to the new disk image for a moment.
+# Something else sometimes holds on to the new disk image for a moment.
 for attempt in 1 2 3; do
   rm -f "$dmg"
   if diskutil image create from -h > /dev/null 2>&1; then
     # What replaces hdiutil on newer versions of macOS.
-    if diskutil image create from --format UDZO --volumeName TurnBackTime "$temp/dmg" "$dmg" > /dev/null; then break; fi
-  elif hdiutil create -quiet -volname TurnBackTime -srcfolder "$temp/dmg" -ov -format UDZO "$dmg"; then break; fi
-  [ "$attempt" -lt 3 ] || exit 1
+    if diskutil image create from --format UDZO --volumeName TurnBackTime "$temp/dmg" "$dmg" > "$temp/log" 2>&1; then break; fi
+  elif hdiutil create -quiet -volname TurnBackTime -srcfolder "$temp/dmg" -ov -format UDZO "$dmg" > "$temp/log" 2>&1; then break; fi
+  [ "$attempt" -lt 3 ] || { cat "$temp/log" >&2; exit 1; }
+  echo "macOS is still busy with the new disk image. Trying again"
   sleep 5
 done
 if [ $# -gt 0 ]; then
