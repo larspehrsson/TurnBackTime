@@ -2,6 +2,37 @@ import XCTest
 @testable import TurnBackTimeCore
 
 final class ExcludeTests: XCTestCase {
+    /// As much as a backup says that it has.
+    func testDiskSizes() throws {
+        let s = try Sandbox()
+        try s.write("web/package.json", "{}")
+        try s.write("web/node_modules/lib/index.js", random(5000))
+        try s.write("web/src/deep/deeper/page.js", random(700))
+        try s.write("notes/a.tmp", random(300))
+        try s.write("notes/b.txt", random(20))
+        try s.write("cache/x", random(9000))
+        try s.write("web/cache/kept", random(1))
+        try s.write(".hidden/file", random(40))
+        symlink("b.txt", s.source + "/notes/link")
+        s.config.exclude = ["*.tmp", "/cache"]
+        s.config.skipRegenerable = true
+        _ = try s.create()
+        try s.backup()
+        let total = try s.open().summary().bytes
+        var found: [String: DiskSizes.Size] = [:]
+        let sizes = DiskSizes(exclude: s.config.exclude, skipRegenerable: true)
+        XCTAssertEqual(sizes.measure(s.source, depth: 2, cancelled: { false }) { found[$0] = $1 }, .init(bytes: total))
+        XCTAssertEqual(total, 2 + 700 + 20 + 1 + 40)
+        found = Dictionary(uniqueKeysWithValues: found.map { (String($0.key.dropFirst(s.source.count)), $0.value) })
+        XCTAssertEqual(found, ["": .init(bytes: total), "/web": .init(bytes: 703), "/web/src": .init(bytes: 700), "/web/cache": .init(bytes: 1), "/notes": .init(bytes: 20),
+                               "/.hidden": .init(bytes: 40), "/cache": .init(isExcluded: true), "/web/node_modules": .init(isExcluded: true)])
+        // What macOS would ask about isn't touched.
+        let careful = DiskSizes(exclude: s.config.exclude, skipRegenerable: true, avoid: { $0.hasSuffix("/web/src") })
+        XCTAssertEqual(careful.measure(s.source, depth: 0, cancelled: { false }) { _, _ in }, .init(bytes: total - 700, isComplete: false))
+        XCTAssertNil(sizes.measure(s.source, depth: 0, cancelled: { true }) { _, _ in })
+        XCTAssertEqual(sizes.measure(s.source + "/never", depth: 0, cancelled: { false }) { _, _ in }, .init(isComplete: false))
+    }
+
     func testRules() {
         let p = ExcludePatterns(["# comment", "*.log", "!keep.log", "/top", "cache/", "a/**/z", "docs/*.txt", "\\#hash", "f[0-9]?", "**/deep/x", "tail/**", "ø?"])
         for (path, folder, expected) in [

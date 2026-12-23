@@ -144,6 +144,51 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(order(), ["big", "folder"])
     }
 
+    @MainActor func testSizesInTheFolderPicker() throws {
+        let home = root + "/me"
+        func add(_ name: String, _ size: Int) throws {
+            try FileManager.default.createDirectory(atPath: ((home + "/" + name) as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            try Data(count: size).write(to: URL(fileURLWithPath: home + "/" + name))
+        }
+        try add("file", 1)
+        try add("code/a/b/c/d/e/file", 20)
+        try add("code/skipped/x", 9)
+        try add("Documents/letter", 300)
+        try add("Downloads/big/movie", 4000)
+        try add("Library/Containers/app/data", 50_000)
+        try add("Library/Caches/x", 600_000)
+        try add("Pictures/My.photoslibrary/one", 7_000_000)
+        try add("Pictures/loose", 80_000_000 / 1000)
+        var config = BackupConfig(name: "x", destination: "/x", sources: [home + "/Documents"])
+        config.exclude = ["skipped/"]
+        let sizes = FolderSizes(.init(config), home: home, seesEverything: false)
+        func size(_ path: String) -> DiskSizes.Size? { sizes.size(of: path.isEmpty ? home : home + "/" + path) }
+        XCTAssertNil(size(""))
+        sizes.look(at: home, isOpen: true)
+        wait("home") { size("") != nil }
+        XCTAssertEqual(size("code"), .init(bytes: 20))
+        XCTAssertEqual(size("code/a/b/c"), .init(bytes: 20))
+        XCTAssertNil(size("code/a/b/c/d"), "only when someone looks")
+        XCTAssertEqual(size("code/skipped"), .init(isExcluded: true))
+        XCTAssertEqual(size("code/skipped/in/it"), .init(isExcluded: true))
+        XCTAssertEqual(size("Documents"), .init(bytes: 300), "in the backup already")
+        XCTAssertEqual(size("Downloads"), .init(isComplete: false), "macOS would ask")
+        XCTAssertEqual(size("Library"), .init(bytes: 600_000, isComplete: false))
+        XCTAssertEqual(size("Pictures"), .init(bytes: 80_000, isComplete: false))
+        XCTAssertEqual(size(""), .init(bytes: 1 + 20 + 300 + 600_000 + 80_000, isComplete: false))
+        sizes.look(at: home + "/code/a/b/c/d")
+        sizes.look(at: home + "/Downloads", isOpen: true)
+        sizes.look(at: home + "/Library", isOpen: true)
+        wait("opened") { size("code/a/b/c/d") != nil && size("Downloads") == .init(bytes: 4000) && size("Library") != nil }
+        XCTAssertEqual(size("Library"), .init(bytes: 600_000, isComplete: false), "what is in it still isn't opened")
+        // Stopped halfway, it goes on the next time.
+        let again = FolderSizes(.init(config), home: home, seesEverything: true)
+        again.look(at: home)
+        again.stop()
+        again.look(at: home)
+        wait("everything") { again.size(of: home) == .init(bytes: 1 + 20 + 300 + 4000 + 650_000 + 7_080_000) }
+    }
+
     @MainActor func testWhatList() throws {
         let model = try makeBackup()
         func add(_ name: String, _ size: Int) throws {

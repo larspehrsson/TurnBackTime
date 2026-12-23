@@ -128,7 +128,7 @@ struct SettingsSheet: View {
                 Divider()
                 Group {
                     switch page ?? .folders {
-                    case .folders: FolderPicker(selection: $folders, followLinks: $config.followLinks, backup: backup).padding(16)
+                    case .folders: FolderPicker(selection: $folders, followLinks: $config.followLinks, config: rules).padding(16)
                     case .schedule: SchedulePage(home: backup.home, schedule: $config.schedule)
                     case .exclusions: ExclusionsPage(config: $config, patterns: $patterns)
                     case .cleanup: CleanupPage(backup: backup, config: $config)
@@ -150,6 +150,13 @@ struct SettingsSheet: View {
         .frame(width: 720, height: 520)
         .onAppear { backup.isEditing = true }
         .onDisappear { backup.isEditing = false }
+    }
+
+    /// With the exclusions as they are on the other page now.
+    private var rules: BackupConfig {
+        var rules = config
+        rules.exclude = patterns.split(separator: "\n").map(String.init)
+        return rules
     }
 
     private func save() {

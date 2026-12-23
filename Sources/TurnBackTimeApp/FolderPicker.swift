@@ -8,16 +8,20 @@ struct FolderPicker: View {
     @AppStorage("showHiddenFolders") private var showHidden = false
     @State private var shortcut: Any?
     @Binding var followLinks: Bool
-    /// To show how much of each folder is in this backup.
-    var backup: BackupModel?
-    @State private var sizes: [Int64: Int64]?
+    /// To show the size of each folder without what this leaves out.
+    @StateObject private var sizes: FolderSizes
     @StateObject private var root = FolderNode(path: NSHomeDirectory())
+
+    init(selection: Binding<FolderSelection>, followLinks: Binding<Bool>, config: BackupConfig = BackupConfig(name: "", destination: "", sources: [])) {
+        (_selection, _followLinks) = (selection, followLinks)
+        _sizes = StateObject(wrappedValue: FolderSizes.current(for: config))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             List {
-                FolderRow(node: root, selection: $selection, showHidden: showHidden, size: size, expanded: true)
-                ForEach(others, id: \.self) { FolderRow(node: FolderNode(path: $0), selection: $selection, showHidden: showHidden, size: size) }
+                FolderRow(node: root, selection: $selection, showHidden: showHidden, sizes: sizes, expanded: true)
+                ForEach(others, id: \.self) { FolderRow(node: FolderNode(path: $0), selection: $selection, showHidden: showHidden, sizes: sizes) }
             }
             .listStyle(.bordered)
             HStack {
@@ -38,7 +42,6 @@ struct FolderPicker: View {
             }
         }
         .onAppear {
-            backup?.folderSizes(at: .everything) { sizes = $0 }
             // Not a keyboardShortcut: with Shift, the key gives another character on many keyboards.
             shortcut = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
                 guard Self.isShowHidden(event) else { return event }
@@ -49,12 +52,8 @@ struct FolderPicker: View {
         .onDisappear {
             shortcut.map(NSEvent.removeMonitor)
             shortcut = nil
+            sizes.stop()
         }
-    }
-
-    private func size(_ path: String) -> Int64? {
-        guard let sizes, let found = backup?.repo.present(at: path), found.isFolder else { return nil }
-        return sizes[found.node]
     }
 
     /// Shift-Command-Period, as in Finder.
@@ -92,21 +91,41 @@ private struct FolderRow: View {
     @ObservedObject var node: FolderNode
     @Binding var selection: FolderSelection
     var showHidden: Bool
-    var size: (String) -> Int64?
+    @ObservedObject var sizes: FolderSizes
     @State var expanded = false
 
     var body: some View {
         DisclosureGroup(isExpanded: $expanded) {
-            if expanded { ForEach(children) { FolderRow(node: $0, selection: $selection, showHidden: showHidden, size: size) } }
+            if expanded { ForEach(children) { FolderRow(node: $0, selection: $selection, showHidden: showHidden, sizes: sizes) } }
         } label: {
             HStack(spacing: 6) {
                 MixedCheckbox(state: selection.state(of: node.path), label: name) { selection.toggle(node.path, contents: FolderNode.contents) }.fixedSize()
                 Image(nsImage: NSWorkspace.shared.icon(forFile: node.path)).resizable().frame(width: 16, height: 16)
                 Text(name).foregroundStyle(name.hasPrefix(".") ? .secondary : .primary).lineLimit(1)
                 Spacer(minLength: 0)
-                if let size = size(node.path) { Text(Format.size(size)).foregroundStyle(.secondary).monospacedDigit() }
+                size
             }
         }
+        .onAppear { sizes.look(at: node.path, isOpen: expanded) }
+        .onChange(of: expanded) { if expanded { sizes.look(at: node.path, isOpen: true) } }
+    }
+
+    @ViewBuilder private var size: some View {
+        let size = sizes.size(of: node.path)
+        Group {
+            if let size, size.isExcluded {
+                Text("Excluded").help("See the exclusions")
+            } else if let size, size.isComplete {
+                Text(Format.size(size.bytes)).help("Without what the exclusions leave out")
+            } else if let size {
+                Text(size.bytes > 0 ? "> " + Format.size(size.bytes) : "–").help("Without folders that macOS protects. Open them to see how large they are.")
+            } else {
+                Text("…").foregroundStyle(.tertiary).accessibilityLabel("Measuring")
+            }
+        }
+        .foregroundStyle(.secondary)
+        .monospacedDigit()
+        .fixedSize()
     }
 
     private var children: [FolderNode] { showHidden ? node.children : node.children.filter { !($0.path as NSString).lastPathComponent.hasPrefix(".") } }
