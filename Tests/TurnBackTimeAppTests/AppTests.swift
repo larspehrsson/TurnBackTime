@@ -306,6 +306,14 @@ final class AppTests: XCTestCase {
         XCTAssertNotNil(node(tree(model).0, "file.txt"))
     }
 
+    func testCompressedSize() {
+        XCTAssertEqual(Format.compressed(1_414_860_909, to: 1_278_471_111), "\(Format.size(1_278_471_111)) (−10%)")
+        XCTAssertEqual(Format.compressed(1_000_000_000, to: 1000), "\(Format.size(1000)) (−99%)")
+        for (read, stored) in [(0, 0), (0, 300), (6, 98), (1000, 1000), (1000, 999)] as [(Int64, Int64)] {
+            XCTAssertEqual(Format.compressed(read, to: stored), Format.size(stored))
+        }
+    }
+
     @MainActor func testUpdatesWaitForBackups() {
         let updater = Updater()
         var isBusy = true, installed = 0
@@ -340,7 +348,14 @@ final class AppTests: XCTestCase {
         }
         try draw("add", AddBackupSheet())
         try draw("network", NetworkSheet { _ in })
+        let share = NetworkShare(host: "nas", share: "storage", user: "lars", path: "turnbacktime")
+        try draw("network-missing", NetworkSheet(done: { _ in }, address: "nas/storage/turnbacktime", missing: NetworkLogin(share: share, password: "", tested: true, point: "")))
+        try draw("network-problem", NetworkSheet(done: { _ in }, address: "nas/storage/turnbacktime",
+                                                 problem: "This Mac is already connected to nas/storage as “lars”. Use that user name, or eject it in Finder first"))
         try draw("updates", UpdateSettings())
+        var run = RunInfo(id: 1, started: Date() - 16, finished: Date(), complete: true)
+        (run.newFiles, run.bytesRead, run.bytesStored, run.totalBytes) = (123_553, 141_486_090_900, 127_847_111_100, 141_486_090_900)
+        try draw("activity-large", ActivityCard(activity: Activity(started: Date() - 4000, finished: Date(), run: run)).padding(20).frame(width: 800))
         _ = try Repository.create(BackupConfig(name: "Empty", destination: root + "/share/Empty.turnbacktime", sources: [source]), password: nil, home: model.home)
         let empty = try BackupModel(name: "Empty", home: model.home)
         let saved = UserDefaults.standard.string(forKey: "tab")

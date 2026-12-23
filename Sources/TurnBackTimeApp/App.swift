@@ -82,6 +82,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 enum Format {
     static func size(_ bytes: Int64) -> String { ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
 
+    /// With how much smaller it became, if it did: a little data can take more than it saves.
+    static func compressed(_ bytes: Int64, to stored: Int64) -> String {
+        let saved = bytes > 0 ? Int((100 * Double(bytes - stored) / Double(bytes)).rounded()) : 0
+        return size(stored) + (saved > 0 ? " (−\(min(saved, 99))%)" : "")
+    }
+
     private static let relative: DateFormatter = {
         let f = DateFormatter()
         f.dateStyle = .medium

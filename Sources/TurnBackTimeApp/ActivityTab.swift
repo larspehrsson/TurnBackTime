@@ -18,7 +18,7 @@ struct ActivityTab: View {
     }
 }
 
-private struct ActivityCard: View {
+struct ActivityCard: View {
     var activity: Activity
     @State private var showWarnings = false
 
@@ -35,8 +35,9 @@ private struct ActivityCard: View {
             if let r = activity.run {
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 5) {
                     GridRow { ForEach(columns(r), id: \.0) { Text($0.0).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading) } }
-                    GridRow { ForEach(columns(r), id: \.0) { Text($0.1).monospacedDigit() } }
+                    GridRow { ForEach(columns(r), id: \.0) { Text($0.1).monospacedDigit().fixedSize() } }
                 }
+                .help("“Compressed to” is what this backup added to the drive. What was there already isn't stored again.")
             }
             if activity.offline == true {
                 Text("The drive wasn't there. What is new is kept on this Mac, and copied when the drive is back.").font(.callout).foregroundStyle(.secondary)
@@ -65,7 +66,7 @@ private struct ActivityCard: View {
 
     private func columns(_ r: RunInfo) -> [(String, String)] {
         [("New", r.newFiles.formatted()), ("Changed", r.changedFiles.formatted()), ("Deleted", r.removedFiles.formatted()),
-         ("Read", Format.size(r.bytesRead)), ("Stored", Format.size(r.bytesStored)), ("Speed", Format.speed(r.bytesRead, duration)),
+         ("Read", Format.size(r.bytesRead)), ("Compressed to", Format.compressed(r.bytesRead, to: r.bytesStored)), ("Speed", Format.speed(r.bytesRead, duration)),
          ("Time spent", Format.duration(duration)), ("Data to recover", Format.size(r.totalBytes))]
     }
 }
