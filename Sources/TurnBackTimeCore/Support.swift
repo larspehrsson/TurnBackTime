@@ -266,6 +266,12 @@ enum Disk {
         return lstat(path, &s) == 0
     }
 
+    /// A small file. Unlike FileManager, tells why it can't be read.
+    static func read(_ path: String) throws -> Data {
+        let file = try File(path, O_RDONLY)
+        return try file.read(at: 0, count: Int(file.size()))
+    }
+
     /// Names in a folder, sorted. Throws rather than return a partial list.
     static func list(_ path: String) throws -> [String] {
         guard let dir = opendir(path) else { throw BackupError.posix("Can't open folder", path) }

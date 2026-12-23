@@ -99,7 +99,8 @@ public final class Repository {
     /// Sets up this Mac to use a backup that already exists on the share.
     /// Throws `PasswordNeeded` when it is encrypted and no password was given, and
     /// `ChooseComputer` when it isn't clear which of its computers this Mac is.
-    public static func connect(to destination: String, password: String? = nil, as role: Role = .only, home: Home = Home(),
+    /// `share` is how to connect to it later, if that is known better than by looking at what is connected now.
+    public static func connect(to destination: String, password: String? = nil, as role: Role = .only, share: NetworkShare? = nil, home: Home = Home(),
                                log: (String) -> Void = { _ in }) throws -> Repository {
         let info = try readInfo(destination)
         let cipher = try openCipher(info, password: password, home: home, name: (destination as NSString).lastPathComponent)
@@ -108,7 +109,7 @@ public final class Repository {
         }
         var config = try JSON.decoder().decode(BackupConfig.self, from: cipher.openSettings(data))
         config.destination = destination
-        config.share = NetworkShare.containing(destination)
+        config.share = share ?? NetworkShare.containing(destination)
         guard !Disk.exists(home.configPath(config.name)) else { throw BackupError("There already is a backup called \"\(config.name)\" on this Mac") }
         try home.save(config)
         do {
@@ -138,9 +139,12 @@ public final class Repository {
     deinit { unlock() }
 
     private static func readInfo(_ directory: String) throws -> RepositoryInfo {
-        let path = Disk.join(directory, RepositoryInfo.fileName)
-        guard let data = FileManager.default.contents(atPath: path) else {
-            throw BackupError("Can't find the backup at \(directory). Is the network drive connected?")
+        let data: Data
+        do { data = try Disk.read(Disk.join(directory, RepositoryInfo.fileName)) } catch let error as BackupError {
+            // The reason tells a backup that isn't there from a drive that doesn't answer.
+            throw error.code == ENOENT || error.code == ENOTDIR
+                ? BackupError("Can't find the backup at \(directory). Is the network drive connected?", code: ENOENT)
+                : BackupError("Can't open the backup at \(directory): \(String(cString: strerror(error.code ?? EIO)))", code: error.code)
         }
         let info = try JSON.decoder().decode(RepositoryInfo.self, from: data)
         guard info.format <= RepositoryInfo.currentFormat, ["none", "aes-256-gcm"].contains(info.encryption) else {
@@ -184,12 +188,20 @@ public final class Repository {
     /// Whether opening the backup failed because the drive isn't there. If the drive is there
     /// but the backup isn't, something is wrong that waiting doesn't solve.
     func isAway(_ error: Error) -> Bool {
-        if (error as? BackupError)?.code == EAUTH { return false }
+        let code = (error as? BackupError)?.code ?? 0
+        if code == EAUTH { return false }
+        // After the network is gone, macOS lists the drive as connected for a while, and still
+        // knows its folders. Only reading something shows that there is nothing behind it.
+        if Self.noAnswer.contains(code) { return true }
         let parent = (directory as NSString).deletingLastPathComponent
-        guard let folder = try? Disk.status(parent) else { return true }
+        guard let folder = try? Disk.status(parent), (try? Disk.list(parent)) != nil else { return true }
         // A folder left behind in /Volumes isn't a drive.
         return parent.hasPrefix("/Volumes/") && folder.st_dev == (try? Disk.status("/Volumes"))?.st_dev
     }
+
+    /// What reading from a drive that is gone fails with.
+    private static let noAnswer: Set<Int32> = [ETIMEDOUT, ENOTCONN, ENXIO, ENODEV, EIO, ESTALE, ENETDOWN, ENETUNREACH, ENETRESET, EHOSTDOWN, EHOSTUNREACH,
+                                               ECONNREFUSED, ECONNRESET, ECONNABORTED, EPIPE, EBADF, EAGAIN, EINTR]
 
     /// Checks that the share is there and holds a backup we understand and can decrypt.
     func openShare() throws {

@@ -109,6 +109,30 @@ final class WaitingTests: XCTestCase {
         try s.assertRestores()
     }
 
+    /// Just after the network is gone, macOS still knows the folders on the drive, but nothing can be read.
+    func testDriveThatDoesNotAnswer() throws {
+        let s = try Sandbox()
+        try s.write("a", "a")
+        _ = try s.create()
+        _ = try s.backup()
+        let repo = try s.open()
+        for code in [ETIMEDOUT, ENOTCONN, ENXIO, EHOSTDOWN, EHOSTUNREACH, ENETDOWN, EIO, ESTALE] {
+            XCTAssertTrue(repo.isAway(BackupError("", code: code)), "\(code)")
+        }
+        // The drive did answer: waiting doesn't solve these.
+        for code in [ENOENT, EACCES, EPERM, EAUTH] { XCTAssertFalse(repo.isAway(BackupError("", code: code)), "\(code)") }
+        XCTAssertFalse(repo.isAway(PasswordNeeded()))
+
+        let file = s.destination + "/repository.json"
+        rename(file, file + ".away")
+        XCTAssertThrowsError(try s.backup()) { XCTAssertTrue("\($0)".hasPrefix("Can't find the backup at"), "\($0)") }
+        rename(file + ".away", file)
+        chmod(file, 0)
+        XCTAssertThrowsError(try s.backup()) { XCTAssertTrue("\($0)".hasSuffix("Permission denied"), "\($0)") }
+        chmod(file, 0o600)
+        XCTAssertFalse(try s.backup().offline)
+    }
+
     func testFirstBackupNeedsTheDrive() throws {
         let s = try Sandbox()
         try s.write("a", "a")

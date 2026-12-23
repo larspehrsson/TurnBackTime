@@ -36,6 +36,10 @@ struct OverviewTab: View {
                     LabeledContent("Waiting on this Mac") {
                         Label(Format.size(s.waiting) + (s.waitingSince.map { ", since \(Format.date($0).replacingOccurrences(of: "Today", with: "today").replacingOccurrences(of: "Yesterday", with: "yesterday"))" } ?? ""), systemImage: "laptopcomputer")
                     }
+                    if backup.share != nil, !backup.hasLogin {
+                        Text("TurnBackTime can't connect to the drive by itself, because no login is saved. Connect to it in Finder, or save a login under “Connection…”.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
                 }
                 if let last = backup.activity.first, let n = last.waitingFiles {
                     LabeledContent("Not backed up yet", value: "\(Format.count(n, "file")) too large to wait on this Mac")

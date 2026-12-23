@@ -92,6 +92,11 @@ extension Repository {
         return c.config.sources
     }
 
+    /// The backups in a folder, or the folder itself when it is one.
+    public static func backups(at path: String) -> [String] {
+        path.hasSuffix(".turnbacktime") && Disk.exists(Disk.join(path, RepositoryInfo.fileName)) ? [path] : backups(in: path)
+    }
+
     /// The backups in a folder.
     public static func backups(in folder: String) -> [String] {
         ((try? Disk.list(folder)) ?? []).filter { $0.hasSuffix(".turnbacktime") && Disk.exists(Disk.join(Disk.join(folder, $0), RepositoryInfo.fileName)) }

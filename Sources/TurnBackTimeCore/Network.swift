@@ -86,7 +86,7 @@ public struct NetworkShare: Codable, Equatable {
         return (connected.first(where: wanted.isSameShare) ?? connected.first(where: wanted.isSameServer))?.user
     }
 
-    private var isGuest: Bool { user.isEmpty || user.lowercased() == "guest" }
+    public var isGuest: Bool { user.isEmpty || user.lowercased() == "guest" }
 
     /// Why macOS won't connect: it doesn't connect to the same shared folder twice, whoever the
     /// user is and whatever the server is called. Nil when nothing here stands in the way.

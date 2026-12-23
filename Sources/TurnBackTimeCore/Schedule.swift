@@ -66,10 +66,15 @@ public struct Schedule: Codable, Equatable {
     /// at which the Mac was asleep or off is made up for. A backup to this Mac is enough while
     /// the drive is away. When it is back, that still has to be copied.
     func isDue(_ now: Date, attempts: [Activity], away: Bool = false, calendar: Calendar = .current) -> Bool {
-        if !away, let last = attempts.lastIndex(where: { $0.error == nil }), attempts[last].offline == true,
-            shouldTry(now, after: Array(attempts[(last + 1)...])) { return true }
+        if !away, shouldCopy(now, attempts: attempts) { return true }
         guard let slot = latest(before: now, calendar: calendar), slot >= since else { return false }
         return shouldTry(now, after: attempts.filter { $0.finished >= slot })
+    }
+
+    /// Whether the last backup was made without the drive, and still has to be copied to it.
+    func shouldCopy(_ now: Date, attempts: [Activity]) -> Bool {
+        guard let last = attempts.lastIndex(where: { $0.error == nil }), attempts[last].offline == true else { return false }
+        return shouldTry(now, after: Array(attempts[(last + 1)...]))
     }
 
     private func shouldTry(_ now: Date, after attempts: [Activity]) -> Bool {
@@ -89,6 +94,12 @@ public enum Scheduler {
         public var backup: String
         public var title: String
         public var message: String
+    }
+
+    /// Whether the app should finish this backup as soon as the drive is back, because it was made
+    /// without the drive and has no schedule. With one, `run` does that.
+    public static func isLeftToTheApp(_ config: BackupConfig, home: Home, now: Date = Date()) -> Bool {
+        config.schedule == nil && home.running(config.name) == nil && Schedule().shouldCopy(now, attempts: home.activities(config.name))
     }
 
     /// `cancelled` tells whether to stop, and why. `outdated` tells that the app was replaced by an

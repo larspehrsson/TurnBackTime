@@ -1,3 +1,4 @@
+import Network
 import SwiftUI
 import TurnBackTimeCore
 
@@ -26,11 +27,35 @@ final class AppModel: ObservableObject {
         updateAgent()
         // Scheduled backups run in another process.
         timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in self?.backups.forEach { $0.checkElsewhere() } }
+        watchForDrives()
     }
 
-    deinit { timer?.invalidate() }
+    deinit {
+        timer?.invalidate()
+        driveTimer?.invalidate()
+        network.cancel()
+        observers.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
+    }
 
     private var timer: Timer?
+    private var driveTimer: Timer?
+    private let network = NWPathMonitor()
+    private var observers: [NSObjectProtocol] = []
+
+    /// Finishes backups that were made without the drive, soon after it is back.
+    private func watchForDrives() {
+        let look = { [weak self] (seconds: Double) in
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { self?.backups.forEach { $0.finishWhenBack() } }
+        }
+        // Right after connecting, a server often can't be found yet.
+        network.pathUpdateHandler = { path in if path.status == .satisfied { [3, 15].forEach(look) } }
+        network.start(queue: .main)
+        observers = [NSWorkspace.didMountNotification, NSWorkspace.didWakeNotification].map {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: $0, object: nil, queue: .main) { _ in look(3) }
+        }
+        // For a drive that was switched off, which macOS doesn't tell about.
+        driveTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in look(0) }
+    }
 
     /// Makes macOS run the schedule, or stop doing that, after a change in the settings.
     func updateAgent() {
@@ -198,7 +223,7 @@ final class BackupModel: ObservableObject, Identifiable {
 
     /// Looks for the drive, which can take a while when it isn't there. What was known stays
     /// until then, unless the user asks to look `again`.
-    func checkDrive(again: Bool = false) {
+    func checkDrive(again: Bool = false, then: @escaping () -> Void = {}) {
         if again { isAway = nil }
         guard !isLooking else { return }
         isLooking = true
@@ -208,8 +233,16 @@ final class BackupModel: ObservableObject, Identifiable {
             DispatchQueue.main.async {
                 self.isLooking = false
                 if self.isAway != away { self.isAway = away }
+                then()
             }
         }
+    }
+
+    /// Copies what waits on this Mac if the drive is back. A schedule does that by itself.
+    func finishWhenBack() {
+        func isNeeded() -> Bool { !isBusy && !isEditing && Scheduler.isLeftToTheApp(config, home: home) }
+        guard isNeeded() else { return }
+        checkDrive { if self.isAway == false, isNeeded() { self.backUp(quietly: true) } }
     }
 
     private var isLooking = false
@@ -233,7 +266,8 @@ final class BackupModel: ObservableObject, Identifiable {
     }
 
     /// Runs work on its own copy of the repository, away from the main thread.
-    private func perform<T>(_ initial: Work, _ title: String, _ body: @escaping (Repository) throws -> T, then: @escaping (T) -> Void) {
+    /// `quietly` is for what the user didn't start: a failure is then only in the log.
+    private func perform<T>(_ initial: Work, _ title: String, quietly: Bool = false, _ body: @escaping (Repository) throws -> T, then: @escaping (T) -> Void) {
         guard !isBusy else { return }
         work = initial
         workStarted = Date()
@@ -252,6 +286,7 @@ final class BackupModel: ObservableObject, Identifiable {
                 switch result {
                 case .success(let value): then(value)
                 case .failure(is Cancelled): break
+                case .failure where quietly: break
                 case .failure(is PasswordNeeded): self.askPassword = { self.perform(initial, title, body, then: then) }
                 case .failure(let error): self.message = Message(title: title, text: "\(error)")
                 }
@@ -261,9 +296,9 @@ final class BackupModel: ObservableObject, Identifiable {
 
     private func show(_ work: Work) { DispatchQueue.main.async { if self.isBusy { self.work = work } } }
 
-    func backUp() {
+    func backUp(quietly: Bool = false) {
         let limit = Throttle(), stop = stop
-        perform(.backup(BackupReport()), "The backup didn't finish", { repo in
+        perform(.backup(BackupReport()), "The backup didn't finish", quietly: quietly, { repo in
             try Backup.run(repo, cancelled: { stop.value }, progress: { r in if limit.ready() { self.show(.backup(r)) } })
         }, then: { _ in })
     }

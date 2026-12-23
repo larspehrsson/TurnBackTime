@@ -148,6 +148,45 @@ final class ScheduleTests: XCTestCase {
         XCTAssertEqual(try s.open().completeRuns().count, 1, "runs as soon as the drive is back")
     }
 
+    /// The app finishes these while it is open, also without a schedule.
+    func testWaitingWithoutASchedule() throws {
+        let s = try Sandbox()
+        try s.write("a", "1")
+        _ = try s.create()
+        func needed(_ hours: Double = 0) throws -> Bool {
+            Scheduler.isLeftToTheApp(try s.home.load("Test"), home: s.home, now: Date() + hours * 3600)
+        }
+        XCTAssertFalse(try needed(), "nothing backed up yet")
+        _ = try s.backup()
+        XCTAssertFalse(try needed())
+        s.unplug()
+        try s.write("a", "2")
+        XCTAssertTrue(try s.backup().offline)
+        XCTAssertTrue(try needed())
+
+        var failed = Activity(started: Date(), finished: Date())
+        failed.error = "Something else"
+        s.home.add(failed, to: "Test")
+        XCTAssertFalse(try needed(), "not again and again")
+        XCTAssertTrue(try needed(0.1))
+        s.plugIn()
+        XCTAssertFalse(try s.backup().offline)
+        XCTAssertFalse(try needed(0.1))
+
+        s.unplug()
+        XCTAssertTrue(try s.backup().offline)
+        var stopped = Activity(started: Date(), finished: Date())
+        (stopped.error, stopped.cancelled, stopped.cause) = ("Stopped", true, .stopped)
+        s.home.add(stopped, to: "Test")
+        XCTAssertFalse(try needed(1), "the user stopped it")
+        XCTAssertTrue(try s.backup().offline)
+        XCTAssertTrue(try needed())
+        var config = try s.home.load("Test")
+        config.schedule = Schedule()
+        try s.home.save(config)
+        XCTAssertFalse(try needed(), "the schedule does it")
+    }
+
     func testDriveAwayAfterTheFirstBackup() throws {
         let s = try Sandbox()
         try s.write("a", "1")
