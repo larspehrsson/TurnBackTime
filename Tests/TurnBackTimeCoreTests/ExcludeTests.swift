@@ -31,6 +31,16 @@ final class ExcludeTests: XCTestCase {
     }
 
     /// Random patterns on random trees must give the same answer as git itself.
+    func testMoreThanTwoStars() {
+        for stars in ["**", "***", "****"] {
+            let p = ExcludePatterns(["/" + stars, "!keep/", "x/" + stars + "/y"])
+            XCTAssertTrue(p.excludes("a/b/c", isFolder: false), stars)
+            XCTAssertFalse(p.excludes("keep", isFolder: true), stars)
+            XCTAssertTrue(p.excludes("keep/a", isFolder: false), stars)
+            XCTAssertTrue(ExcludePatterns(["x/" + stars + "/y"]).excludes("x/1/2/y", isFolder: false), stars)
+        }
+    }
+
     func testAgreesWithGit() throws {
         guard FileManager.default.isExecutableFile(atPath: "/usr/bin/git") else { throw XCTSkip("git isn't installed") }
         rounds(40) { _ in try self.compareWithGit() }

@@ -25,8 +25,9 @@ struct ExcludePatterns {
             let anchored = p.contains(47)
             if p.first == 47 { p.removeFirst() }
             guard !p.isEmpty else { continue }
-            patterns.append(Pattern(parts: p.split(separator: 47).map(Array.init), negated: negated,
-                                    folderOnly: folderOnly, anchored: anchored))
+            // To git, more than two stars are the same as two.
+            let parts = p.split(separator: 47).map { $0.count > 2 && $0.allSatisfy { $0 == 42 } ? Self.doubleStar : Array($0) }
+            patterns.append(Pattern(parts: parts, negated: negated, folderOnly: folderOnly, anchored: anchored))
         }
     }
 
