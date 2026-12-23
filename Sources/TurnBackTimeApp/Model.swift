@@ -435,18 +435,49 @@ final class BackupModel: ObservableObject, Identifiable {
 
     /// Opens an old version without touching the original.
     func openCopy(of path: String, version: Int64) {
-        let folder = Self.copies + "/" + UUID().uuidString, isOfAnother = viewing != nil
+        let isOfAnother = viewing != nil
+        withCopy(of: path, version: version, in: "Copy", "The copy can't be opened") { copy in
+            if isOfAnother { Self.quarantine(copy) }
+            NSWorkspace.shared.open(URL(fileURLWithPath: copy))
+        }
+    }
+
+    /// Whether there is a file on this Mac now to compare a version with.
+    func canCompare(_ path: String) -> Bool {
+        var s = stat()
+        return stat(path, &s) == 0 && s.st_mode & S_IFMT == S_IFREG
+    }
+
+    /// Shows what is different between a version and the file on this Mac.
+    func compare(_ path: String, version: VersionInfo, with tool: CompareTool? = .current()) {
+        guard let tool else {
+            message = Message(title: "No program to compare files with", text: "Choose one in the settings of TurnBackTime (⌘,), such as Kaleidoscope, Beyond Compare or FileMerge.")
+            return
+        }
+        let isOfAnother = viewing != nil
+        // The folder tells the two apart, because they have the same name.
+        withCopy(of: path, version: version.id, in: "Backup of " + Self.stamp(version.backedUp), "The files can't be compared") { copy in
+            if isOfAnother { Self.quarantine(copy) }
+            tool.compare(copy, with: path) { why in self.message = Message(title: "\(tool.name) couldn't be opened", text: why) }
+        }
+    }
+
+    static func stamp(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd HH.mm"
+        return f.string(from: date)
+    }
+
+    private func withCopy(of path: String, version: Int64, in name: String, _ title: String, then: @escaping (String) -> Void) {
+        let folder = Self.copies + "/" + UUID().uuidString + "/" + name
         try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         run([Request(path: path, selection: .version(version))], to: folder, overwrite: false) { report in
             let copy = folder + "/" + (path as NSString).lastPathComponent
-            if report.restored == 1, let target = try? FileManager.default.destinationOfSymbolicLink(atPath: copy) {
+            guard report.restored == 1 else { return self.message = Message(title: title, text: report.failures.joined(separator: "\n")) }
+            if let target = try? FileManager.default.destinationOfSymbolicLink(atPath: copy) {
                 self.message = Message(title: "This is a symbolic link", text: "It pointed to \(target). There is nothing in it to open.")
-            } else if report.restored == 1 {
-                if isOfAnother { Self.quarantine(copy) }
-                NSWorkspace.shared.open(URL(fileURLWithPath: copy))
-            } else {
-                self.message = Message(title: "This version can't be opened", text: report.failures.joined(separator: "\n"))
-            }
+            } else { then(copy) }
         }
     }
 

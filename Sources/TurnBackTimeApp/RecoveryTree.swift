@@ -337,6 +337,7 @@ struct RecoveryTree: NSViewRepresentable {
                 return
             }
             let versions = (try? backup.browsed.versions(of: node.path)) ?? []
+            let canCompare = backup.canCompare(node.path), compare = backup.viewing == nil ? "Compare with Current File" : "Compare with This Mac's File"
             menu.addItem(.sectionHeader(title: Format.count(versions.count, "Version")))
             for v in versions.prefix(12) {
                 let state = (v.isCurrent ? "  –  current" : v.id == versions.first?.id ? "  –  deleted" : "")
@@ -347,6 +348,7 @@ struct RecoveryTree: NSViewRepresentable {
                 if backup.viewing == nil { add("Recover", to: sub) { backup.restore([.init(path: node.path, selection: .version(v.id))], elsewhere: false) } }
                 add("Recover To…", to: sub) { backup.restore([.init(path: node.path, selection: .version(v.id))], elsewhere: true) }
                 add("Open a Copy", to: sub) { backup.openCopy(of: node.path, version: v.id) }
+                if canCompare { add(compare, to: sub) { backup.compare(node.path, version: v) } }
                 item.submenu = sub
                 menu.addItem(item)
             }

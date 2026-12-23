@@ -79,7 +79,7 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(versions.count, 3)
         XCTAssertTrue(versions[0].title.hasSuffix("9 bytes  –  current"), versions[0].title)
         XCTAssertTrue(versions[2].title.hasSuffix("3 bytes"), versions[2].title)
-        XCTAssertEqual(versions[2].submenu?.items.map(\.title), ["Recover", "Recover To…", "Open a Copy"])
+        XCTAssertEqual(versions[2].submenu?.items.map(\.title), ["Recover", "Recover To…", "Open a Copy", "Compare with Current File"])
 
         // Put the first version back. The file is out of the way, so nothing needs to be asked.
         try FileManager.default.removeItem(atPath: file.path)
@@ -199,6 +199,70 @@ final class AppTests: XCTestCase {
         try write("tool", "#!/bin/sh")
         BackupModel.quarantine(source + "/tool")
         XCTAssertGreaterThan(getxattr(source + "/tool", "com.apple.quarantine", nil, 0, 0, 0), 20)
+    }
+
+    func testCompareTools() throws {
+        func app(_ name: String, _ id: String, _ program: String) throws -> URL {
+            let url = URL(fileURLWithPath: root + "/apps/\(name).app"), file = url.path + "/Contents/" + program
+            try FileManager.default.createDirectory(atPath: (file as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: file, contents: Data("#!/bin/sh".utf8), attributes: [.posixPermissions: 0o755])
+            try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": id, "CFBundleExecutable": name], format: .xml, options: 0).write(to: url.appendingPathComponent("Contents/Info.plist"))
+            return url
+        }
+        let merge = try app("FileMerge", "com.apple.FileMerge", "MacOS/FileMerge"), beyond = try app("Beyond Compare", "com.ScooterSoftware.BeyondCompare", "MacOS/bcomp")
+        let unknown = try app("Differ", "com.example.differ", "MacOS/Differ")
+        let installed = CompareTool.installed { ["com.apple.FileMerge": merge, "com.ScooterSoftware.BeyondCompare": beyond][$0] }
+        XCTAssertEqual(installed.map(\.name), ["Beyond Compare", "FileMerge"])
+        XCTAssertEqual(installed[0].command("/old", "/new"), ["/old", "/new"])
+        XCTAssertEqual(installed[1].command("/old", "/new"), ["-left", "/old", "-right", "/new"])
+        XCTAssertEqual(CompareTool.current("", among: installed)?.name, "Beyond Compare")
+        XCTAssertEqual(CompareTool.current("com.apple.FileMerge", among: installed)?.name, "FileMerge")
+        XCTAssertEqual(CompareTool.current("com.gone", among: installed)?.name, "Beyond Compare")
+        let other = try XCTUnwrap(CompareTool.current(unknown.path, among: installed))
+        XCTAssertEqual([other.id, other.name, other.app?.path, other.program], [unknown.path, "Differ", unknown.path, nil])
+        XCTAssertEqual(CompareTool.at(merge.path)?.program, installed[1].program, "known, wherever it is")
+        XCTAssertNil(CompareTool.at(root + "/nothing"))
+        try write("text", "no program")
+        XCTAssertNil(CompareTool.at(source + "/text"))
+        XCTAssertNil(CompareTool.current("", among: []))
+    }
+
+    @MainActor func testCompareWithCurrentFile() throws {
+        let model = try makeBackup(), path = source + "/folder/file.txt", seen = root + "/seen"
+        func tool(_ script: String) throws -> CompareTool {
+            FileManager.default.createFile(atPath: root + "/tool", contents: Data("#!/bin/sh\n\(script)\n".utf8), attributes: [.posixPermissions: 0o755])
+            return try XCTUnwrap(.at(root + "/tool"))
+        }
+        try write("folder/file.txt", "on this Mac now")
+        let old = try XCTUnwrap(model.repo.versions(of: path).last)
+        XCTAssertTrue(model.canCompare(path))
+        model.compare(path, version: old, with: try tool("{ cat \"$1\"; echo; cat \"$2\"; echo; echo \"$1\"; echo \"$2\"; } > '\(seen).new'; mv '\(seen).new' '\(seen)'; exit 1"))
+        wait("compared") { FileManager.default.fileExists(atPath: seen) }
+        let lines = try String(contentsOfFile: seen, encoding: .utf8).split(separator: "\n").map(String.init)
+        XCTAssertEqual(Array(lines[0...1]), ["one", "on this Mac now"])
+        XCTAssertTrue(lines[2].hasSuffix("/Backup of \(BackupModel.stamp(old.backedUp))/file.txt"), lines[2])
+        XCTAssertEqual(lines[3], path)
+        XCTAssertEqual(try String(contentsOfFile: path, encoding: .utf8), "on this Mac now")
+        wait("done") { !model.isBusy }
+        XCTAssertNil(model.message)
+        model.compare(path, version: old, with: try tool("exit 3"))
+        wait("problem") { model.message?.text == "tool stopped with error 3." }
+        model.message = nil
+        model.compare(path, version: old, with: nil)
+        XCTAssertEqual(model.message?.title, "No program to compare files with")
+
+        // In the menu, only when there is something to compare with.
+        func titles() -> [String] {
+            let (outline, c) = tree(model), menu = NSMenu()
+            c.fill(menu, for: node(outline, "file.txt")!)
+            return menu.items.compactMap(\.submenu).first?.items.map(\.title) ?? []
+        }
+        XCTAssertEqual(titles().last, "Compare with Current File")
+        try FileManager.default.removeItem(atPath: path)
+        XCTAssertFalse(model.canCompare(path))
+        XCTAssertEqual(titles().last, "Open a Copy")
+        try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+        XCTAssertFalse(model.canCompare(path))
     }
 
     @MainActor func testWhatList() throws {
@@ -530,7 +594,7 @@ final class AppTests: XCTestCase {
         let menu = NSMenu()
         c.fill(menu, for: theirs)
         let version = try XCTUnwrap(menu.items.first { $0.submenu != nil }?.submenu)
-        XCTAssertEqual(version.items.map(\.title), ["Recover To…", "Open a Copy"], "never over a file of this Mac")
+        XCTAssertEqual(version.items.map(\.title), ["Recover To…", "Open a Copy", "Compare with This Mac's File"], "never over a file of this Mac")
 
         // It leaves, and this Mac finds out at its next backup.
         let app = AppModel(home: other.home)
@@ -743,7 +807,7 @@ final class AppTests: XCTestCase {
                                                  problem: "This Mac is already connected to nas/storage as “lars”. Use that user name, or eject it in Finder first"))
         try draw("existing", ExistingSheet())
         try draw("existing-login", ExistingSheet(path: model.config.destination, share: share))
-        try draw("updates", UpdateSettings())
+        try draw("settings", SettingsWindow())
         var report = BackupReport()
         (report.newFiles, report.bytesRead, report.bytesStored) = (123_553, 141_486_090_900, 127_847_111_100)
         let parts = Format.progress(report) + ["1h 6m 40s"]

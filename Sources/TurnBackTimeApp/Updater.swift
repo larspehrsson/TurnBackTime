@@ -56,16 +56,13 @@ struct UpdateSettings: View {
     @ObservedObject private var updater = Updater.shared
 
     var body: some View {
-        Form {
+        Section("Updates") {
             Toggle("Check for updates automatically", isOn: $updater.checksByItself)
             Toggle("Install updates automatically", isOn: $updater.installsByItself).disabled(!updater.checksByItself)
             LabeledContent("Version \(Self.version)") { Button("Check Now") { updater.check() }.disabled(!updater.canCheck) }
             Text("TurnBackTime looks for updates while its window is open. An update waits until a backup or restore is done.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
-        .formStyle(.grouped)
-        .frame(width: 440)
-        .fixedSize(horizontal: false, vertical: true)
     }
 
     static var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "–" }

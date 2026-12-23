@@ -122,6 +122,10 @@ struct VersionsSheet: View {
             }
             HStack {
                 Button("Open a Copy") { act { backup.openCopy(of: path, version: $0) } }.disabled(!canRecover)
+                if backup.canCompare(path) {
+                    Button("Compare") { act { id in versions.first { $0.id == id }.map { backup.compare(path, version: $0) } } }
+                        .disabled(!canRecover).help("Compare this version with the file that is on this Mac now")
+                }
                 Spacer()
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Recover To…") { act { backup.restore([.init(path: path, selection: .version($0))], elsewhere: true) } }.disabled(!canRecover)

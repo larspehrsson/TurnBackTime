@@ -31,7 +31,7 @@ struct TurnBackTimeApp: App {
                 Button("Delete Backup…") { model.selected.map(model.delete) }.disabled(model.selected == nil)
             }
         }
-        Settings { UpdateSettings() }
+        Settings { SettingsWindow() }
     }
 }
 
