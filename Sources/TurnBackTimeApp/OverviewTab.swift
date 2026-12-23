@@ -228,13 +228,13 @@ private struct CleanupPage: View {
     var body: some View {
         Form {
             Section("Replaced versions") {
-                Stepper("Always keep the newest \(config.keepVersions)", value: $config.keepVersions, in: 1...1000)
-                Stepper("Keep all of them for \(Format.count(config.keepDays, "day"))", value: $config.keepDays, in: 0...3650)
+                NumberField(title: "Always keep the newest", unit: "version", value: $config.keepVersions, range: 1...1000)
+                NumberField(title: "Keep all of them for", unit: "day", value: $config.keepDays, range: 0...3650)
             }
             Section("Deleted files") {
                 Toggle("Keep forever", isOn: Binding(get: { config.keepDeletedDays == 0 }, set: { config.keepDeletedDays = $0 ? 0 : 180 }))
                 if config.keepDeletedDays > 0 {
-                    Stepper("Keep for \(Format.count(config.keepDeletedDays, "day"))", value: $config.keepDeletedDays, in: 1...3650, step: 10)
+                    NumberField(title: "Keep for", unit: "day", value: $config.keepDeletedDays, range: 1...3650, step: 10)
                 }
             }
             Section {

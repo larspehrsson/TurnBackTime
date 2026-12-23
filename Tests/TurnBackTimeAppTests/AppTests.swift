@@ -322,6 +322,47 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(place(), before)
     }
 
+    @MainActor func testNumberField() throws {
+        let days = 1...3650
+        var n = 180, seen = [n]
+        for _ in 0..<20 { n = NumberField.next(n, up: false, 10, days); seen.append(n) }
+        XCTAssertEqual(Array(seen.prefix(3)) + seen.suffix(3), [180, 170, 160, 1, 1, 1])
+        for _ in 0..<18 { n = NumberField.next(n, up: true, 10, days) }
+        XCTAssertEqual(n, 180, "back to where it was")
+        XCTAssertEqual(NumberField.next(185, up: false, 10, days), 180)
+        XCTAssertEqual(NumberField.next(3650, up: true, 10, days), 3650)
+        XCTAssertEqual(NumberField.next(0, up: false, 1, 0...3650), 0)
+        XCTAssertEqual(NumberField.next(7, up: true, 1, 0...3650), 8)
+        XCTAssertEqual(["180", " 45 ", "0", "99999", "99999999999999999999", "", "x"].map { NumberField.read($0, days) }, [180, 45, 1, 3650, 3650, nil, nil])
+
+        // Typed in the real field, without leaving it.
+        final class Box: ObservableObject { @Published var value = 180 }
+        struct Host: View {
+            @ObservedObject var box: Box
+            var body: some View { Form { NumberField(title: "Keep for", unit: "day", value: $box.value, range: 1...3650, step: 10) }.frame(width: 400, height: 100) }
+        }
+        let box = Box(), window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 400, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = NSHostingView(rootView: Host(box: box))
+        window.orderBack(nil)
+        func find(_ view: NSView?) -> NSTextField? { (view as? NSTextField).flatMap { $0.isEditable ? $0 : nil } ?? view?.subviews.lazy.compactMap(find).first }
+        wait("field") { find(window.contentView)?.stringValue == "180" }
+        let field = try XCTUnwrap(find(window.contentView))
+        window.makeFirstResponder(field)
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        func type(_ text: String) { editor.selectAll(nil); editor.insertText(text, replacementRange: editor.selectedRange()); RunLoop.main.run(until: Date() + 0.1) }
+        type("45")
+        XCTAssertEqual(box.value, 45)
+        type("")
+        XCTAssertEqual(box.value, 45, "nothing typed yet")
+        type("5000")
+        XCTAssertEqual(box.value, 3650)
+        box.value = 20
+        RunLoop.main.run(until: Date() + 0.1)
+        XCTAssertEqual(field.stringValue, "20")
+    }
+
     @MainActor func testWhatList() throws {
         let model = try makeBackup()
         func add(_ name: String, _ size: Int) throws {
