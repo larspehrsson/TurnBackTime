@@ -368,6 +368,21 @@ final class AppTests: XCTestCase {
         window.contentView?.display()
     }
 
+    /// What the app tells macOS about itself is in the build script, where nothing else checks it.
+    func testAppDescription() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let script = try String(contentsOf: root.appendingPathComponent("scripts/build-app.sh"), encoding: .utf8)
+        func count(_ text: String) -> Int { script.components(separatedBy: text).count - 1 }
+        XCTAssertTrue(script.contains("<key>public.filename-extension</key><array><string>turnbacktime</string></array>"), "the extension of a backup")
+        // Without a context, macOS knows the actions for Finder but doesn't show them.
+        XCTAssertEqual(count("<key>NSMessage</key>"), 2)
+        XCTAssertEqual(count("<key>NSRequiredContext</key><dict/>"), 2)
+        for action in ["restoreFiles", "backUpFiles"] {
+            XCTAssertTrue(script.contains("<key>NSMessage</key><string>\(action)</string>"))
+            XCTAssertTrue(AppDelegate.instancesRespond(to: NSSelectorFromString(action + ":userData:error:")), action)
+        }
+    }
+
     func testCompressedSize() {
         XCTAssertEqual(Format.compressed(1_414_860_909, to: 1_278_471_111), "\(Format.size(1_278_471_111)) (−10%)")
         XCTAssertEqual(Format.compressed(1_000_000_000, to: 1000), "\(Format.size(1000)) (−99%)")

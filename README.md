@@ -53,7 +53,7 @@ a new Mac that takes the place of an old one, with its folders and versions; the
 
 ### In Finder
 
-Right-click a file or folder in Finder and look under Services (or Quick Actions):
+Right-click a file or folder in Finder and look under Services, at the end of the menu:
 
 - **Restore with TurnBackTime…** shows the versions of a file. For a folder it shows what is in the backup, including
   files that have been deleted since.

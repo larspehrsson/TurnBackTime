@@ -50,19 +50,21 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>NSPortName</key><string>TurnBackTime</string>
     <key>NSMenuItem</key><dict><key>default</key><string>Restore with TurnBackTime…</string></dict>
     <key>NSSendFileTypes</key><array><string>public.item</string></array>
+    <key>NSRequiredContext</key><dict/>
   </dict>
   <dict>
     <key>NSMessage</key><string>backUpFiles</string>
     <key>NSPortName</key><string>TurnBackTime</string>
     <key>NSMenuItem</key><dict><key>default</key><string>Back Up Now with TurnBackTime</string></dict>
     <key>NSSendFileTypes</key><array><string>public.item</string></array>
+    <key>NSRequiredContext</key><dict/>
   </dict>
   </array>
   <key>UTExportedTypeDeclarations</key><array><dict>
     <key>UTTypeIdentifier</key><string>com.larspehrsson.turnbacktime.backup</string>
     <key>UTTypeDescription</key><string>TurnBackTime backup</string>
     <key>UTTypeConformsTo</key><array><string>com.apple.package</string></array>
-    <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>turnback</string></array></dict>
+    <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>turnbacktime</string></array></dict>
   </dict></array>
   <key>CFBundleDocumentTypes</key><array><dict>
     <key>CFBundleTypeName</key><string>TurnBackTime backup</string>
