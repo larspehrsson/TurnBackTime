@@ -5,18 +5,23 @@ struct OverviewTab: View {
     @ObservedObject var backup: BackupModel
     @EnvironmentObject private var model: AppModel
     @State private var editing: SettingsSheet.Page?
+    @State private var sizes: [Int64: Int64]?
+    @State private var measured = 0
+    @State private var lines: [WhatList.Line] = []
+    @State var open = WhatList.Open()
 
     var body: some View {
         Form {
-            Section("What") {
-                ForEach(backup.config.sources, id: \.self) { path in
-                    Label { Text(Self.short(path)) } icon: { Image(nsImage: NSWorkspace.shared.icon(forFile: path)).resizable().frame(width: 18, height: 18) }
-                }
-                if !backup.config.excludedPaths.isEmpty {
-                    LabeledContent("Unticked", value: Format.count(backup.config.excludedPaths.count, "item"))
-                }
+            Section {
+                WhatList(lines: lines, open: $open)
                 LabeledContent("Symbolic links", value: backup.config.followLinks ? "Followed" : "Not followed")
                 Button("Choose Folders…") { editing = .folders }
+            } header: {
+                HStack {
+                    Text("What")
+                    Spacer()
+                    if sizes != nil { Text(Format.size(lines.filter { $0.depth == 0 }.reduce(0) { $0 + ($1.size ?? 0) })).foregroundStyle(.secondary).monospacedDigit() }
+                }
             }
             Section("When") {
                 LabeledContent("Schedule") { Text(backup.config.schedule.map(SchedulePage.describe) ?? "Only when you start it") }
@@ -67,6 +72,10 @@ struct OverviewTab: View {
             }
         }
         .formStyle(.grouped)
+        .onChange(of: backup.generation, initial: true) { backup.folderSizes(at: .everything) { (sizes, measured) = ($0, measured + 1) } }
+        .onChange(of: WhatList.Input(measured: measured, generation: backup.generation, sources: backup.config.sources, left: backup.config.excludedPaths, open: open), initial: true) {
+            lines = WhatList.lines(backup, sizes, open)
+        }
         .sheet(item: $editing) { SettingsSheet(backup: backup, page: $0) }
     }
 
@@ -119,7 +128,7 @@ struct SettingsSheet: View {
                 Divider()
                 Group {
                     switch page ?? .folders {
-                    case .folders: FolderPicker(selection: $folders, followLinks: $config.followLinks).padding(16)
+                    case .folders: FolderPicker(selection: $folders, followLinks: $config.followLinks, backup: backup).padding(16)
                     case .schedule: SchedulePage(home: backup.home, schedule: $config.schedule)
                     case .exclusions: ExclusionsPage(config: $config, patterns: $patterns)
                     case .cleanup: CleanupPage(backup: backup, config: $config)

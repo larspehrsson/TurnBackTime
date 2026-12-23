@@ -50,6 +50,15 @@ extension BackupConfig {
 }
 
 extension Repository {
+    /// What is in the backup now, or a folder that one of the sources is in. The size of a folder is
+    /// in `folderSizes`, by its node.
+    public func present(at path: String) -> (node: Int64, isFolder: Bool, size: Int64)? {
+        guard let (node, _) = try? find(Disk.settle(path)),
+            let last = try? catalog.db.query("SELECT kind, size, ended_run FROM versions WHERE node=? ORDER BY id DESC LIMIT 1", [.int(node)], { ($0.int(0), $0.int(1), $0.isNull(2)) }) else { return nil }
+        guard let (kind, size, isCurrent) = last.first else { return (node, true, 0) }
+        return isCurrent ? (node, kind == Int64(FileKind.folder.rawValue), size) : nil
+    }
+
     /// Finds something in the backup, also when it has been deleted since. Works without the share.
     public func entry(for path: String) -> (path: String, isFolder: Bool)? {
         guard let (node, found) = try? find(Disk.settle(path)), found != "/",

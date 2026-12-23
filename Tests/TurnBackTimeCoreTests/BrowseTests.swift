@@ -73,6 +73,13 @@ final class BrowseTests: XCTestCase {
         // All the way up, where nothing itself is backed up.
         let top = try repo.children(of: nil, at: .everything)
         XCTAssertEqual(top.map { try? repo.folderSizes(at: .everything)[$0.node] }, [19])
+        // What is there now, for the page that shows what is backed up.
+        XCTAssertEqual(repo.present(at: s.source + "/dir")?.node, try repo.find(s.source + "/dir").node)
+        XCTAssertEqual(repo.present(at: s.source + "/other")?.size, 1)
+        XCTAssertEqual(repo.present(at: s.source + "/other")?.isFolder, false)
+        XCTAssertEqual(repo.present(at: (s.source as NSString).deletingLastPathComponent)?.isFolder, true, "a source is in it")
+        XCTAssertNil(repo.present(at: s.source + "/dir/sub"))
+        XCTAssertNil(repo.present(at: s.source + "/never"))
         // It is back.
         try s.write("dir/sub/new", "1234")
         try s.backup()

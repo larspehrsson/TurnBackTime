@@ -8,13 +8,16 @@ struct FolderPicker: View {
     @AppStorage("showHiddenFolders") private var showHidden = false
     @State private var shortcut: Any?
     @Binding var followLinks: Bool
+    /// To show how much of each folder is in this backup.
+    var backup: BackupModel?
+    @State private var sizes: [Int64: Int64]?
     @StateObject private var root = FolderNode(path: NSHomeDirectory())
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             List {
-                FolderRow(node: root, selection: $selection, showHidden: showHidden, expanded: true)
-                ForEach(others, id: \.self) { FolderRow(node: FolderNode(path: $0), selection: $selection, showHidden: showHidden) }
+                FolderRow(node: root, selection: $selection, showHidden: showHidden, size: size, expanded: true)
+                ForEach(others, id: \.self) { FolderRow(node: FolderNode(path: $0), selection: $selection, showHidden: showHidden, size: size) }
             }
             .listStyle(.bordered)
             HStack {
@@ -35,6 +38,7 @@ struct FolderPicker: View {
             }
         }
         .onAppear {
+            backup?.folderSizes(at: .everything) { sizes = $0 }
             // Not a keyboardShortcut: with Shift, the key gives another character on many keyboards.
             shortcut = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
                 guard Self.isShowHidden(event) else { return event }
@@ -46,6 +50,11 @@ struct FolderPicker: View {
             shortcut.map(NSEvent.removeMonitor)
             shortcut = nil
         }
+    }
+
+    private func size(_ path: String) -> Int64? {
+        guard let sizes, let found = backup?.repo.present(at: path), found.isFolder else { return nil }
+        return sizes[found.node]
     }
 
     /// Shift-Command-Period, as in Finder.
@@ -83,17 +92,19 @@ private struct FolderRow: View {
     @ObservedObject var node: FolderNode
     @Binding var selection: FolderSelection
     var showHidden: Bool
+    var size: (String) -> Int64?
     @State var expanded = false
 
     var body: some View {
         DisclosureGroup(isExpanded: $expanded) {
-            if expanded { ForEach(children) { FolderRow(node: $0, selection: $selection, showHidden: showHidden) } }
+            if expanded { ForEach(children) { FolderRow(node: $0, selection: $selection, showHidden: showHidden, size: size) } }
         } label: {
             HStack(spacing: 6) {
                 MixedCheckbox(state: selection.state(of: node.path), label: name) { selection.toggle(node.path, contents: FolderNode.contents) }.fixedSize()
                 Image(nsImage: NSWorkspace.shared.icon(forFile: node.path)).resizable().frame(width: 16, height: 16)
                 Text(name).foregroundStyle(name.hasPrefix(".") ? .secondary : .primary).lineLimit(1)
                 Spacer(minLength: 0)
+                if let size = size(node.path) { Text(Format.size(size)).foregroundStyle(.secondary).monospacedDigit() }
             }
         }
     }

@@ -144,6 +144,59 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(order(), ["big", "folder"])
     }
 
+    @MainActor func testWhatList() throws {
+        let model = try makeBackup()
+        func add(_ name: String, _ size: Int) throws {
+            try FileManager.default.createDirectory(atPath: ((source + "/" + name) as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            try write(name, String(repeating: "x", count: size))
+        }
+        for i in 1...12 { try add("many/\(i)/file", i) }
+        try add("big/file", 5000)
+        try add("big/part/file", 700)
+        try add("big/part/inner/file", 40)
+        try add("loose", 100)
+        model.backUp()
+        wait("backup") { !model.isBusy }
+        var open = WhatList.Open()
+        /// Such as "  file 9". Without the folder that the test is in.
+        func lines(_ sizes: Bool = true) throws -> [String] {
+            WhatList.lines(model, sizes ? try model.repo.folderSizes(at: .everything) : nil, open).map { l in
+                let end = switch l.kind { case .left: " left"; case .new: " new"; case .folder(canOpen: false): " closed"; default: "" }
+                return String(repeating: "  ", count: l.depth) + ((l.title as NSString).lastPathComponent) + (l.size.map { " \($0)" } ?? "") + end
+            }
+        }
+        // 9 in "folder", 78 in "many".
+        XCTAssertEqual(try lines(), ["source 5927"])
+        XCTAssertEqual(try lines(false), ["source"])
+        open.folders = [source, source + "/big", source + "/folder"]
+        XCTAssertEqual(try lines(), ["source 5927", "  big 5740", "    part 740", "    1 file 5000", "  many 78", "  folder 9", "    1 file 9", "  1 file 100"])
+        open.folders = [source, source + "/many"]
+        XCTAssertEqual(try lines(), ["source 5927", "  big 5740", "  many 78"] + (3...12).reversed().map { "    \($0) \($0)" } + ["    2 smaller folders… 3", "  folder 9", "  1 file 100"])
+        open.complete = [source + "/many"]
+        XCTAssertEqual(try lines().count, 17)
+
+        // Unticked and new ones. It is so at once, and after the next backup.
+        var config = model.config
+        try FileManager.default.createDirectory(atPath: root + "/new", withIntermediateDirectories: true)
+        config.sources = [root + "/new", source]
+        config.excludedPaths = [source + "/big/part", source + "/loose", source + "/many"]
+        try model.save(config)
+        open = .init(folders: [source, source + "/big"])
+        let expected = ["source 5009", "  big 5000", "    1 file 5000", "    part left", "  folder 9", "  loose left", "  many left"]
+        XCTAssertEqual(try lines(), expected + ["new new"])
+        try FileManager.default.removeItem(atPath: root + "/new")
+        model.backUp()
+        wait("backup") { !model.isBusy }
+        XCTAssertEqual(try lines(), expected + ["new new"])
+
+        config.excludedPaths = (1...12).map { source + "/many/\($0)" }
+        try model.save(config)
+        model.backUp()
+        wait("backup") { !model.isBusy }
+        open.folders = [source + "/many", source]
+        XCTAssertEqual(try lines().suffix(13), (1...10).map { "    \($0) left" } + ["    2 more that aren't included…", "  1 file 100", "new new"])
+    }
+
     @MainActor func testFinderServices() throws {
         // The user that builds the releases never logs in, and has no pasteboard to hand over files with.
         var session = SecuritySessionId(), attributes = SessionAttributeBits()
