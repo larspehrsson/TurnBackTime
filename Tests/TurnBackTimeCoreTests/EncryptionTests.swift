@@ -3,6 +3,24 @@ import XCTest
 @testable import TurnBackTimeCore
 
 final class EncryptionTests: XCTestCase {
+    /// From the moment it is made, not from the first backup on.
+    func testKnownToBeEncryptedBeforeTheFirstBackup() throws {
+        let s = try Sandbox()
+        XCTAssertTrue(try s.create().isEncrypted)
+        XCTAssertTrue(try s.open().isEncrypted, "in a new process")
+
+        // Somebody puts a plain backup in its place, before anything was backed up.
+        let other = try Sandbox()
+        other.password = nil
+        XCTAssertFalse(try other.create().isEncrypted)
+        XCTAssertFalse(try other.open().isEncrypted)
+        try FileManager.default.removeItem(atPath: s.destination)
+        try FileManager.default.copyItem(atPath: other.destination, toPath: s.destination)
+        try s.write("a", "secret")
+        XCTAssertThrowsError(try s.backup()) { XCTAssertTrue("\($0)".contains("used to be encrypted"), "\($0)") }
+        XCTAssertEqual(try s.dataFiles(), [])
+    }
+
     func testNothingReadableOnTheShare() throws {
         let secret = "TOP-SECRET-CONTENT-0123456789"
         for encrypted in [true, false] {

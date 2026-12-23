@@ -82,7 +82,9 @@ public final class Repository {
             try Disk.writeAtomically(JSON.encoder(pretty: true).encode(info), to: Disk.join(config.destination, RepositoryInfo.fileName))
             try Disk.writeAtomically(cipher.sealSettings(JSON.encoder(pretty: true).encode(config)), to: Disk.join(config.destination, settingsName))
             try home.save(config)
+            if cipher.isOn { try rememberEncrypted(info, home: home, name: config.name) }
         } catch {
+            unlink(home.configPath(config.name))
             // Leave nothing half made behind, or trying again would fail. Only what was just
             // written is removed: the folder didn't exist before.
             for name in [RepositoryInfo.fileName, settingsName] {
@@ -198,15 +200,22 @@ public final class Repository {
         }
         info = new
         isOffline = false
-        // Someone replacing an encrypted backup by a plain one must not get our files unencrypted.
-        let known = home.folder(config.name) + "/encrypted"
         if cipher.isOn {
-            if !Disk.exists(known) { try Disk.writeAtomically(Data(info.id.uuidString.utf8), to: known) }
-        } else if Disk.exists(known) {
+            try Self.rememberEncrypted(info, home: home, name: config.name)
+        } else if Disk.exists(Self.encryptedMark(home, config.name)) {
             throw BackupError("This backup used to be encrypted, but what is at \(directory) isn't")
         }
         let saved = try JSON.encoder().encode(info)
         if FileManager.default.contents(atPath: savedInfoPath) != saved { try Disk.writeAtomically(saved, to: savedInfoPath) }
+    }
+
+    /// Is there when the backup is encrypted. Someone replacing it by a plain one must not get our
+    /// files unencrypted.
+    private static func encryptedMark(_ home: Home, _ name: String) -> String { home.folder(name) + "/encrypted" }
+
+    private static func rememberEncrypted(_ info: RepositoryInfo, home: Home, name: String) throws {
+        let mark = encryptedMark(home, name)
+        if !Disk.exists(mark) { try Disk.writeAtomically(Data(info.id.uuidString.utf8), to: mark) }
     }
 
     /// What the backup is, for working without the drive. Its key is as locked here as it is there.
@@ -243,7 +252,7 @@ public final class Repository {
     }
 
     /// Whether the backup is encrypted, as far as this Mac knows. Works without the share.
-    public var isEncrypted: Bool { cipher.isOn || Disk.exists(home.folder(config.name) + "/encrypted") }
+    public var isEncrypted: Bool { cipher.isOn || Disk.exists(Self.encryptedMark(home, config.name)) }
 
     /// Unlocks an encrypted backup on this Mac, and remembers the key.
     public func enterPassword(_ password: String) throws {
