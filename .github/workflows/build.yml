@@ -1,0 +1,45 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push makes the build of an older one pointless.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Versions
+        run: sw_vers && swift --version
+
+      - name: Build the tests
+        run: swift build --build-tests
+
+      - name: Test
+        run: swift test --skip-build --parallel
+
+      # Not signed with a certificate, so macOS asks for permissions again after every build.
+      - name: Build the app
+        run: |
+          scripts/build-app.sh
+          codesign --verify --deep --strict build/UltraBackup.app
+          ditto -c -k --keepParent build/UltraBackup.app UltraBackup.zip
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: UltraBackup
+          path: UltraBackup.zip
+          if-no-files-found: error
+          retention-days: 30
