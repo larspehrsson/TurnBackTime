@@ -179,7 +179,7 @@ struct List: ParsableCommand {
         for i in try whose.apply(backup.open()).list(fullPath(path)) {
             let name = i.name + (i.isFolder ? "/" : "") + (i.isDeleted ? "  (deleted)" : "")
             if i.isFolder { print("\(pad("", 10))  \(pad("", 19))  \(pad("", 12))  \(name)") } else {
-                print("\(pad(size(i.size), 10))  \(when(i.modified))  \(pad(count(i.versions, "version"), 12))  \(name)")
+                print("\(pad(size(i.size), 10))  \(when(i.modified))  \(pad(count(i.versions, "version") + (i.versions == 1 ? " " : ""), 12))  \(name)")
             }
         }
     }
