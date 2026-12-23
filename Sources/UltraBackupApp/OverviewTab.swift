@@ -1,0 +1,339 @@
+import SwiftUI
+import UltraBackupCore
+
+struct OverviewTab: View {
+    @ObservedObject var backup: BackupModel
+    @EnvironmentObject private var model: AppModel
+    @State private var editing: SettingsSheet.Page?
+
+    var body: some View {
+        Form {
+            Section("What") {
+                ForEach(backup.config.sources, id: \.self) { path in
+                    Label { Text(Self.short(path)) } icon: { Image(nsImage: NSWorkspace.shared.icon(forFile: path)).resizable().frame(width: 18, height: 18) }
+                }
+                if !backup.config.excludedPaths.isEmpty {
+                    LabeledContent("Unticked", value: Format.count(backup.config.excludedPaths.count, "item"))
+                }
+                LabeledContent("Symbolic links", value: backup.config.followLinks ? "Followed" : "Not followed")
+                Button("Choose Folders…") { editing = .folders }
+            }
+            Section("When") {
+                LabeledContent("Schedule") { Text(backup.config.schedule.map(SchedulePage.describe) ?? "Only when you start it") }
+                if let next = backup.config.schedule?.next(after: Date()) {
+                    LabeledContent("Next backup", value: Format.date(next))
+                    ScheduleProblem(home: backup.home)
+                }
+                Button("Schedule…") { editing = .schedule }
+            }
+            Section("Where") {
+                LabeledContent("Stored in") { Text(backup.config.destination).textSelection(.enabled) }
+                LabeledContent("Encryption") {
+                    Label(backup.isEncrypted ? "Encrypted" : "Not encrypted", systemImage: backup.isEncrypted ? "lock.fill" : "lock.open")
+                }
+                if !backup.others.isEmpty { LabeledContent("Shared with", value: backup.others.map(\.name).joined(separator: ", ")) }
+                if let s = backup.summary, s.waiting > 0 {
+                    LabeledContent("Waiting on this Mac") {
+                        Label(Format.size(s.waiting) + (s.waitingSince.map { ", since \(Format.date($0).replacingOccurrences(of: "Today", with: "today").replacingOccurrences(of: "Yesterday", with: "yesterday"))" } ?? ""), systemImage: "laptopcomputer")
+                    }
+                }
+                if let last = backup.activity.first, let n = last.waitingFiles {
+                    LabeledContent("Not backed up yet", value: "\(Format.count(n, "file")) too large to wait on this Mac")
+                }
+                LabeledContent("Without the drive", value: backup.config.offline ? "Backs up to this Mac, up to \(backup.config.offlineLimit) GB" : "Waits for the drive")
+                if backup.share != nil {
+                    LabeledContent("Network login", value: backup.hasLogin ? "In the Keychain" : "Not saved")
+                }
+                Button("Connection…") { editing = .connection }
+            }
+            if let s = backup.summary, s.lastCompleteRun != nil {
+                Section("Contents") {
+                    LabeledContent("Files", value: "\(s.files.formatted()) (\(Format.size(s.bytes)))")
+                    LabeledContent("Versions", value: s.versions.formatted())
+                    LabeledContent(backup.others.isEmpty ? "Space used" : "Space used by all computers", value: Format.size(s.stored))
+                }
+            }
+            Section("Options") {
+                LabeledContent("Left out", value: leftOut)
+                LabeledContent("Old versions", value: "Newest \(backup.config.keepVersions), and all from the last \(Format.count(backup.config.keepDays, "day"))")
+                Button("Options…") { editing = .exclusions }
+            }
+            Section {
+                Button(backup.others.isEmpty ? "Delete Backup…" : "Delete This Mac's Files…", role: .destructive) { model.delete(backup) }.disabled(backup.isBusy)
+            }
+        }
+        .formStyle(.grouped)
+        .sheet(item: $editing) { SettingsSheet(backup: backup, page: $0) }
+    }
+
+    private var leftOut: String {
+        (backup.config.skipRegenerable ? "Folders that can be recreated, and " : "") + Format.count(backup.config.exclude.count, "pattern")
+    }
+
+    static func short(_ path: String) -> String { (path as NSString).abbreviatingWithTildeInPath }
+}
+
+struct SettingsSheet: View {
+    enum Page: String, CaseIterable, Identifiable {
+        case folders = "Folders", schedule = "Schedule", exclusions = "Exclusions", cleanup = "Cleanup", connection = "Connection", encryption = "Encryption"
+        var id: String { rawValue }
+        var icon: String {
+            switch self {
+            case .folders: "folder"
+            case .schedule: "calendar"
+            case .exclusions: "line.3.horizontal.decrease.circle"
+            case .cleanup: "clock.arrow.circlepath"
+            case .connection: "network"
+            case .encryption: "lock"
+            }
+        }
+    }
+
+    @ObservedObject var backup: BackupModel
+    @EnvironmentObject private var model: AppModel
+    @State private var page: Page?
+    @State private var config: BackupConfig
+    @State private var folders: FolderSelection
+    @State private var patterns: String
+    @State private var problem: String?
+    @Environment(\.dismiss) private var dismiss
+
+    init(backup: BackupModel, page: Page) {
+        self.backup = backup
+        _page = State(initialValue: page)
+        _config = State(initialValue: backup.config)
+        _folders = State(initialValue: FolderSelection(included: backup.config.sources, excluded: backup.config.excludedPaths))
+        _patterns = State(initialValue: backup.config.exclude.joined(separator: "\n"))
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                List(Page.allCases, selection: $page) { p in Label(p.rawValue, systemImage: p.icon).tag(p) }
+                    .listStyle(.sidebar)
+                    .frame(width: 180)
+                Divider()
+                Group {
+                    switch page ?? .folders {
+                    case .folders: FolderPicker(selection: $folders, followLinks: $config.followLinks).padding(16)
+                    case .schedule: SchedulePage(home: backup.home, schedule: $config.schedule)
+                    case .exclusions: ExclusionsPage(config: $config, patterns: $patterns)
+                    case .cleanup: CleanupPage(backup: backup, config: $config)
+                    case .connection: ConnectionPage(backup: backup, config: $config)
+                    case .encryption: EncryptionPage(backup: backup)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            }
+            Divider()
+            HStack {
+                if let problem { Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).lineLimit(2) }
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("OK") { save() }.keyboardShortcut(.defaultAction).disabled(backup.isBusy)
+            }
+            .padding(14)
+        }
+        .frame(width: 720, height: 520)
+        .onAppear { backup.isEditing = true }
+        .onDisappear { backup.isEditing = false }
+    }
+
+    private func save() {
+        var new = config
+        new.sources = folders.included.sorted()
+        new.excludedPaths = folders.excluded.sorted()
+        new.exclude = patterns.split(separator: "\n").map(String.init)
+        // A new schedule starts from now. Times that have passed weren't missed.
+        if new.schedule != backup.config.schedule { new.schedule?.since = Date() }
+        do {
+            try backup.save(new)
+            model.updateAgent()
+            dismiss()
+        } catch { problem = "\(error)" }
+    }
+}
+
+private struct ExclusionsPage: View {
+    @Binding var config: BackupConfig
+    @Binding var patterns: String
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Leave out folders that can be recreated", isOn: $config.skipRegenerable)
+            } footer: {
+                Text("Such as node_modules, vendor, target and build, but only next to a project file that can recreate them, like package.json or Cargo.toml.")
+                    .foregroundStyle(.secondary)
+            }
+            Section {
+                TextEditor(text: $patterns).font(.body.monospaced()).frame(height: 205)
+            } header: {
+                HStack {
+                    Text("Patterns")
+                    Spacer()
+                    Button("Add Developer Folders") { patterns = DeveloperFolders.adding(to: lines).joined(separator: "\n") }
+                        .disabled(DeveloperFolders.adding(to: lines) == lines)
+                        .help("Build output, downloaded packages and editor files of Visual Studio, Go, Swift, Node and Python")
+                }
+            } footer: {
+                Text("One per line, with the rules of .gitignore: *.log, cache/, /only-at-the-top, !keep-this.log\n\nDeveloper folders are matched by name, wherever they are. Remove a line to keep those folders.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var lines: [String] { patterns.split(separator: "\n").map(String.init) }
+}
+
+private struct CleanupPage: View {
+    @ObservedObject var backup: BackupModel
+    @Binding var config: BackupConfig
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        Form {
+            Section("Replaced versions") {
+                Stepper("Always keep the newest \(config.keepVersions)", value: $config.keepVersions, in: 1...1000)
+                Stepper("Keep all of them for \(Format.count(config.keepDays, "day"))", value: $config.keepDays, in: 0...3650)
+            }
+            Section("Deleted files") {
+                Toggle("Keep forever", isOn: Binding(get: { config.keepDeletedDays == 0 }, set: { config.keepDeletedDays = $0 ? 0 : 180 }))
+                if config.keepDeletedDays > 0 {
+                    Stepper("Keep for \(Format.count(config.keepDeletedDays, "day"))", value: $config.keepDeletedDays, in: 1...3650, step: 10)
+                }
+            }
+            Section {
+                Button("Clean Up Now…") {
+                    dismiss()  // questions and results are shown on the window behind this one
+                    backup.cleanUp()
+                }
+                    .disabled(backup.isBusy || config != backup.config)
+            } footer: {
+                Text(config == backup.config ? "Old versions are only deleted when you clean up." : "Click OK to save these changes before cleaning up.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+private struct ConnectionPage: View {
+    @ObservedObject var backup: BackupModel
+    @Binding var config: BackupConfig
+    @State private var user = ""
+    @State private var password = ""
+    @State private var result: String?
+    @State private var failed = false
+    @State private var busy = false
+
+    var body: some View {
+        Form {
+            if let share = backup.share {
+                Section {
+                    LabeledContent("Network drive", value: share.address)
+                    TextField("User name", text: $user)
+                    SecureField("Password", text: $password, prompt: Text(backup.hasLogin ? "Saved" : ""))
+                    HStack {
+                        Button("Save Login") { save(share) }.disabled(user.isEmpty || password.isEmpty || busy || backup.isBusy)
+                        if backup.hasLogin {
+                            Button("Forget Login") {
+                                do { try backup.forgetLogin(); config.share = nil; show(nil, "The login was removed.") } catch { show(error, "") }
+                            }
+                            .disabled(busy || backup.isBusy)
+                        }
+                        if busy { ProgressView().controlSize(.small) }
+                    }
+                    if let result { Text(result).foregroundStyle(failed ? Color.red : .primary) }
+                } footer: {
+                    Text("With a login, UltraBackup connects to the drive by itself when it isn't connected. The password is kept in the Keychain of this Mac, not in the backup.")
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                Section { Text("This backup isn't on a network drive that is connected now. If it should be, connect to it in Finder and open this page again.") }
+            }
+            Section {
+                Toggle("Keep backing up without the drive", isOn: $config.offline)
+                if config.offline {
+                    Picker("Use at most", selection: $config.offlineLimit) {
+                        ForEach(Array(Set([5, 10, 20, 50, 100, config.offlineLimit])).sorted(), id: \.self) { Text("\($0) GB").tag($0) }
+                    }
+                }
+            } footer: {
+                Text("What is new is kept on this Mac and copied when the drive is back. Until then it doesn't protect against losing this Mac. At least 10% of the disk always stays free, and files that don't fit wait for the drive.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear { user = backup.share?.user ?? "" }
+    }
+
+    private func save(_ share: NetworkShare) {
+        var share = share
+        share.user = user.trimmingCharacters(in: .whitespaces)
+        busy = true
+        result = nil
+        backup.saveLogin(share, password: password) { outcome in
+            busy = false
+            switch outcome {
+            case .failure(let error): show(error, "")
+            case .success(let tested):
+                config.share = share
+                password = ""
+                show(nil, tested ? "The login works, and was saved."
+                    : "Saved, but not tested: this Mac is connected to \(share.host) already, and macOS doesn't check a password then. To test it, eject the drive in Finder, wait a minute, and save the login again.")
+            }
+        }
+    }
+
+    private func show(_ error: Error?, _ success: String) {
+        failed = error != nil
+        result = error.map { "\($0)" } ?? success
+    }
+}
+
+private struct EncryptionPage: View {
+    @ObservedObject var backup: BackupModel
+    @State private var password = ""
+    @State private var again = ""
+    @State private var result: String?
+    @State private var busy = false
+
+    var body: some View {
+        Form {
+            if backup.isEncrypted {
+                Section {
+                    SecureField("New password", text: $password)
+                    SecureField("Again", text: $again)
+                    Button("Change Password") {
+                        busy = true
+                        backup.changePassword(to: password) { error in
+                            busy = false
+                            result = error.map { "\($0)" } ?? "The password was changed."
+                            if error == nil { password = ""; again = "" }
+                        }
+                    }
+                    .disabled(password.isEmpty || password != again || busy)
+                    if let result { Text(result) }
+                } header: {
+                    Text("This backup is encrypted")
+                } footer: { PasswordAdvice() }
+            } else {
+                Section {
+                    Text("This backup isn't encrypted. Anyone who can open the network drive can read it.")
+                } footer: {
+                    Text("Encryption is chosen when a backup is created. To encrypt this one, add a new backup.").foregroundStyle(.secondary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+struct PasswordAdvice: View {
+    var body: some View {
+        Text("Keep the password somewhere that isn't this Mac, such as a password manager on your phone. Without it, nobody can read the backup on another Mac, and it can't be reset.")
+            .foregroundStyle(.secondary)
+    }
+}

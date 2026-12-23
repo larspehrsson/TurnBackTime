@@ -1,0 +1,79 @@
+#!/bin/sh
+# Builds build/UltraBackup.app, with the command-line tool inside it.
+#
+# To sign it with your own certificate, set SIGN_IDENTITY or put the certificate's name or
+# hash in .signing-identity. Without one, macOS asks for permissions again after every build.
+set -eu
+cd "$(dirname "$0")/.."
+identity="${SIGN_IDENTITY:-$(cat .signing-identity 2>/dev/null || echo -)}"
+
+swift build -c release --product UltraBackupApp
+swift build -c release --product ultrabackup
+bin="$(swift build -c release --show-bin-path)"
+
+app=build/UltraBackup.app
+# An app that is open while its files are replaced can still save keys in the Keychain, but not
+# read them back. So the old one is moved away, and deleted by the next build.
+rm -rf build/previous
+if [ -d "$app" ]; then mkdir -p build/previous && mv "$app" build/previous/; fi
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers"
+cp "$bin/UltraBackupApp" "$app/Contents/MacOS/UltraBackup"
+cp "$bin/ultrabackup" "$app/Contents/Helpers/ultrabackup"
+cat > "$app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>com.larspehrsson.ultrabackup</string>
+  <key>CFBundleName</key><string>UltraBackup</string>
+  <key>CFBundleExecutable</key><string>UltraBackup</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>0.1</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSServices</key><array>
+  <dict>
+    <key>NSMessage</key><string>restoreFiles</string>
+    <key>NSPortName</key><string>UltraBackup</string>
+    <key>NSMenuItem</key><dict><key>default</key><string>Restore with UltraBackup…</string></dict>
+    <key>NSSendFileTypes</key><array><string>public.item</string></array>
+  </dict>
+  <dict>
+    <key>NSMessage</key><string>backUpFiles</string>
+    <key>NSPortName</key><string>UltraBackup</string>
+    <key>NSMenuItem</key><dict><key>default</key><string>Back Up Now with UltraBackup</string></dict>
+    <key>NSSendFileTypes</key><array><string>public.item</string></array>
+  </dict>
+  </array>
+  <key>UTExportedTypeDeclarations</key><array><dict>
+    <key>UTTypeIdentifier</key><string>com.larspehrsson.ultrabackup.backup</string>
+    <key>UTTypeDescription</key><string>UltraBackup backup</string>
+    <key>UTTypeConformsTo</key><array><string>com.apple.package</string></array>
+    <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>ultrabackup</string></array></dict>
+  </dict></array>
+  <key>CFBundleDocumentTypes</key><array><dict>
+    <key>CFBundleTypeName</key><string>UltraBackup backup</string>
+    <key>CFBundleTypeRole</key><string>Viewer</string>
+    <key>LSTypeIsPackage</key><true/>
+    <key>LSItemContentTypes</key><array><string>com.larspehrsson.ultrabackup.backup</string></array>
+  </dict></array>
+</dict></plist>
+PLIST
+mkdir -p "$app/Contents/Library/LaunchAgents"
+cat > "$app/Contents/Library/LaunchAgents/com.larspehrsson.ultrabackup.schedule.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.larspehrsson.ultrabackup.schedule</string>
+  <key>BundleProgram</key><string>Contents/MacOS/UltraBackup</string>
+  <key>ProgramArguments</key><array><string>UltraBackup</string><string>--scheduled</string></array>
+  <key>AssociatedBundleIdentifiers</key><string>com.larspehrsson.ultrabackup</string>
+  <key>StartInterval</key><integer>300</integer>
+  <key>RunAtLoad</key><true/>
+  <key>Nice</key><integer>5</integer>
+</dict></plist>
+PLIST
+# The same identifier as the app, so that macOS lets the tool use the keys that the app saved.
+codesign --force --options runtime --timestamp=none --identifier com.larspehrsson.ultrabackup -s "$identity" "$app/Contents/Helpers/ultrabackup"
+codesign --force --options runtime --timestamp=none -s "$identity" "$app"
+echo "Built $app"

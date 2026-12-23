@@ -1,0 +1,66 @@
+import Foundation
+
+/// One attempt at a backup.
+public struct Activity: Codable {
+    public var started: Date
+    public var finished: Date
+    public var run: RunInfo?
+    public var error: String?
+    public var cancelled = false
+    public var warnings: [String] = []
+    public var cause: Cause?
+    /// Backed up to this Mac, because the drive wasn't there.
+    public var offline: Bool?
+    /// Files that didn't fit on this Mac and wait for the drive.
+    public var waitingFiles: Int?
+
+    public enum Cause: String, Codable {
+        /// Stopped by the user.
+        case stopped
+        /// Stopped because the Mac shut down or the user logged out. Goes on by itself.
+        case interrupted
+        /// The drive wasn't there.
+        case unreachable
+        /// Another computer was writing to the same backup.
+        case busy
+    }
+
+    public init(started: Date, finished: Date, run: RunInfo? = nil) {
+        self.started = started
+        self.finished = finished
+        self.run = run
+    }
+}
+
+extension Home {
+    private func activityPath(_ name: String) -> String { folder(name) + "/activity.jsonl" }
+
+    /// Not being able to write the log is no reason for a backup to fail.
+    func add(_ activity: Activity, to name: String) {
+        var a = activity
+        a.warnings = Array(a.warnings.prefix(200))
+        guard var line = try? JSON.encoder().encode(a) else { return }
+        line.append(10)
+        if let file = try? File(activityPath(name), O_WRONLY | O_CREAT | O_APPEND) { try? file.write(line) }
+    }
+
+    func activities(_ name: String) -> [Activity] {
+        let data = FileManager.default.contents(atPath: activityPath(name)) ?? Data()
+        return data.split(separator: 10).compactMap { try? JSON.decoder().decode(Activity.self, from: Data($0)) }
+    }
+}
+
+extension Repository {
+    /// Newest first. Backups made before this Mac was connected are included.
+    public func activity(limit: Int = 200) throws -> [Activity] {
+        var all = home.activities(config.name)
+        let logged = Set(all.compactMap { $0.run?.id })
+        all += try completeRuns().filter { !logged.contains($0.id) }
+            .map { Activity(started: $0.started, finished: $0.finished, run: $0) }
+        return Array(all.sorted { $0.started > $1.started }.prefix(limit))
+    }
+
+    public func completeRuns() throws -> [RunInfo] {
+        try catalog.runs(where: "complete=1 AND computer=?", [.int(shown()?.id ?? 0)]).reversed()
+    }
+}

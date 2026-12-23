@@ -1,0 +1,161 @@
+import SwiftUI
+import UltraBackupCore
+import UniformTypeIdentifiers
+
+struct RecoveryTab: View {
+    @ObservedObject var backup: BackupModel
+    @State private var moment = Moment.everything
+    @State private var search = ""
+    @State private var selected: [RecoveryNode] = []
+
+    var body: some View {
+        if backup.runs.isEmpty && backup.others.isEmpty {
+            ContentUnavailableView("Nothing to Recover Yet", systemImage: "clock.arrow.circlepath", description: Text("After the first backup, your files show up here."))
+        } else {
+            content
+        }
+    }
+
+    private var content: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 14) {
+                if !backup.others.isEmpty {
+                    Picker("Computer:", selection: $backup.viewing) {
+                        Text("This Mac").tag(Int64?.none)
+                        Divider()
+                        ForEach(backup.others) { Text($0.name).tag(Int64?.some($0.id)) }
+                    }
+                    .fixedSize()
+                }
+                TextField("Search for a file or folder", text: $search).textFieldStyle(.roundedBorder)
+                Picker("Show:", selection: $moment) {
+                    Text("Everything, also deleted files").tag(Moment.everything)
+                    Divider()
+                    ForEach(backup.browsedRuns, id: \.id) { Text("As it was \(Format.date($0.finished))").tag(Moment.run($0.id)) }
+                }
+                .fixedSize()
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 11)
+            RecoveryTree(backup: backup, moment: moment, search: search.trimmingCharacters(in: .whitespaces), generation: backup.generation,
+                         selected: $selected, reveal: backup.reveal, showVersions: { backup.showing = .init(path: $0.path) })
+                .id(backup.viewing)
+            Divider()
+            HStack {
+                Text(selection).foregroundStyle(.secondary).lineLimit(1)
+                Spacer()
+                Button("Recover To…") { recover(elsewhere: true) }
+                if backup.viewing == nil { Button("Recover") { recover(elsewhere: false) } }
+            }
+            .disabled(selected.isEmpty || backup.isBusy)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 9)
+        }
+        .onChange(of: backup.reveal, initial: true) { _, paths in
+            guard !paths.isEmpty else { return }
+            moment = .everything
+            search = ""
+        }
+        .onChange(of: backup.viewing) { moment = .everything; selected = [] }
+        .onAppear { backup.checkDrive() }
+        .sheet(item: $backup.showing) { VersionsSheet(backup: backup, path: $0.path) }
+    }
+
+    private var selection: String {
+        switch selected.count {
+        case 0: return "Select what to recover. Right-click a file to see its versions."
+        case 1: return selected[0].path
+        default: return Format.count(selected.count, "item") + " selected"
+        }
+    }
+
+    private func recover(elsewhere: Bool) { backup.restore(selected.map { $0.request(moment) }, elsewhere: elsewhere) }
+}
+
+/// Every version of one file.
+struct VersionsSheet: View {
+    @ObservedObject var backup: BackupModel
+    var path: String
+    @State private var versions: [VersionInfo] = []
+    @State private var selected: Int64?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Image(nsImage: NSWorkspace.shared.icon(for: UTType(filenameExtension: (path as NSString).pathExtension) ?? .data)).resizable().frame(width: 32, height: 32)
+                VStack(alignment: .leading) {
+                    Text((path as NSString).lastPathComponent).font(.headline)
+                    Text(OverviewTab.short((path as NSString).deletingLastPathComponent)).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
+            }
+            if isAway {
+                HStack(alignment: .firstTextBaseline) {
+                    Label(Self.explain(versions), systemImage: "wifi.exclamationmark").fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("Look Again") { backup.checkDrive(again: true) }
+                }
+            }
+            Table(versions, selection: $selected) {
+                TableColumn("Modified") { v in cell(v, Format.date(v.modified)) }.width(min: 150)
+                TableColumn("Size") { v in cell(v, Format.size(v.size)).monospacedDigit() }.width(80)
+                TableColumn("Backed up") { v in cell(v, Format.date(v.backedUp)) }.width(min: 150)
+                TableColumn("") { Text(state($0)).foregroundStyle(.secondary) }.width(60)
+                TableColumn("Kept on") { v in
+                    Label(v.isOnThisMac ? "This Mac" : "Drive", systemImage: v.isOnThisMac ? "laptopcomputer" : "externaldrive")
+                        .foregroundStyle(isAway && !v.isOnThisMac ? .secondary : .primary)
+                }
+                .width(90)
+            }
+            HStack {
+                Button("Open a Copy") { act { backup.openCopy(of: path, version: $0) } }.disabled(!canRecover)
+                Spacer()
+                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Recover To…") { act { backup.restore([.init(path: path, selection: .version($0))], elsewhere: true) } }.disabled(!canRecover)
+                if backup.viewing == nil {
+                    Button("Recover") { act { backup.restore([.init(path: path, selection: .version($0))], elsewhere: false) } }
+                        .keyboardShortcut(.defaultAction).disabled(!canRecover)
+                }
+            }
+        }
+        .padding(18)
+        .frame(width: 720, height: 440)
+        .onAppear {
+            versions = (try? backup.browsed.versions(of: path)) ?? []
+            selected = versions.first?.id
+            backup.checkDrive()
+        }
+        .onChange(of: backup.isAway) { _, away in
+            // Start with one that can be recovered now.
+            if away == true, !canRecover, let first = versions.first(where: \.isOnThisMac) { selected = first.id }
+        }
+    }
+
+    private var isAway: Bool { backup.isAway == true }
+
+    private var canRecover: Bool {
+        guard !backup.isBusy, let v = versions.first(where: { $0.id == selected }) else { return false }
+        return !isAway || v.isOnThisMac
+    }
+
+    private func cell(_ v: VersionInfo, _ text: String) -> some View {
+        Text(text).foregroundStyle(isAway && !v.isOnThisMac ? .secondary : .primary)
+    }
+
+    static func explain(_ versions: [VersionInfo]) -> String {
+        let here = versions.filter(\.isOnThisMac).count, there = versions.count - here
+        let start = "The backup drive isn't connected. "
+        if here == 0 { return start + (there == 1 ? "The only version is on the drive." : "All \(there) versions are on the drive.") }
+        if there == 0 { return start + (here == 1 ? "The only version is on this Mac and can be recovered now." : "All \(here) versions are on this Mac and can be recovered now.") }
+        return start + "\(Format.count(here, "version")) can be recovered now. \(there) more \(there == 1 ? "is" : "are") on the drive."
+    }
+
+    private func state(_ v: VersionInfo) -> String { v.isCurrent ? "Current" : v.id == versions.first?.id ? "Deleted" : "" }
+
+    /// Closes first, because results are shown on the window behind this one.
+    private func act(_ action: @escaping (Int64) -> Void) {
+        guard let selected else { return }
+        dismiss()
+        DispatchQueue.main.async { action(selected) }
+    }
+}

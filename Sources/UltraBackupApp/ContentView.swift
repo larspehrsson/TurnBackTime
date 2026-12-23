@@ -1,0 +1,222 @@
+import SwiftUI
+import UltraBackupCore
+
+struct ContentView: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        NavigationSplitView {
+            List(selection: $model.selection) {
+                Section("This Mac") {
+                    ForEach(model.backups) { backup in
+                        SidebarRow(backup: backup).tag(backup.name).contextMenu { BackupMenu(backup: backup) }
+                    }
+                }
+            }
+            .navigationSplitViewColumnWidth(min: 200, ideal: 225, max: 320)
+            .safeAreaInset(edge: .bottom) {
+                Button { model.sheet = .add } label: { Label("Add Backup", systemImage: "plus") }
+                    .buttonStyle(.borderless)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
+            }
+        } detail: {
+            if let backup = model.selected {
+                BackupView(backup: backup).id(backup.name)
+            } else {
+                ContentUnavailableView {
+                    Label("No Backups Yet", systemImage: "externaldrive.badge.plus")
+                } description: {
+                    Text("Choose the folders you care about and a place to keep them.")
+                } actions: {
+                    Button("Add Backup…") { model.sheet = .add }.buttonStyle(.borderedProminent)
+                    Button("Use Existing Backup…") { model.connectExisting() }
+                }
+            }
+        }
+        .navigationTitle(model.selected?.name ?? "UltraBackup")
+        .sheet(item: $model.sheet) { sheet in
+            switch sheet {
+            case .add: AddBackupSheet()
+            case .connect(let path): ConnectSheet(path: path)
+            }
+        }
+        .alert(item: $model.message) { Alert(title: Text($0.title), message: Text($0.text)) }
+    }
+}
+
+private struct BackupMenu: View {
+    @ObservedObject var backup: BackupModel
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        Button("Back Up Now") { backup.backUp() }.disabled(backup.isBusy)
+        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: backup.config.destination)]) }
+        Divider()
+        Button("Delete Backup…", role: .destructive) { model.delete(backup) }.disabled(backup.isBusy)
+    }
+}
+
+private struct SidebarRow: View {
+    @ObservedObject var backup: BackupModel
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Image(systemName: backup.isEncrypted ? "lock.icloud.fill" : "externaldrive.fill").hidden().overlay {
+                Image(nsImage: NSWorkspace.shared.icon(for: .folder)).resizable().scaledToFit().frame(width: 28, height: 28)
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(backup.name).lineLimit(1)
+                Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            if backup.isBusy { ProgressView().controlSize(.small) } else if let last = backup.activity.first {
+                StatusIcon(activity: last).help(last.error ?? (last.offline == true ? "The last backup is on this Mac, waiting for the drive" : "The last backup finished"))
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var status: String {
+        if backup.isBusy { return "Working…" }
+        return backup.lastSuccess.map { Format.date($0.finished) } ?? "Not backed up yet"
+    }
+}
+
+/// Shape and color both tell what happened, for people who can't tell the colors apart.
+struct StatusIcon: View {
+    var activity: Activity
+
+    var body: some View {
+        if activity.cancelled {
+            Image(systemName: "stop.circle.fill").foregroundStyle(.secondary)
+        } else if activity.cause == .busy {
+            Image(systemName: "hourglass").foregroundStyle(.orange)
+        } else if activity.cause == .unreachable {
+            Image(systemName: "wifi.exclamationmark").foregroundStyle(.orange)
+        } else if activity.error != nil {
+            Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
+        } else if activity.offline == true {
+            Image(systemName: "laptopcomputer").foregroundStyle(.orange)
+        } else if !activity.warnings.isEmpty {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        } else {
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+        }
+    }
+}
+
+struct BackupView: View {
+    enum Tab: String, CaseIterable { case backup = "Backup", activity = "Activity", recovery = "Recovery" }
+
+    @ObservedObject var backup: BackupModel
+    @AppStorage("tab") private var tab = Tab.backup
+    @State private var asking = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Group {
+                switch tab {
+                case .backup: OverviewTab(backup: backup)
+                case .activity: ActivityTab(backup: backup)
+                case .recovery: RecoveryTab(backup: backup)
+                }
+            }
+            // Takes all the room, also when there is little to show, so the bar stays at the bottom.
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Divider()
+            BottomBar(backup: backup)
+        }
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Picker("View", selection: $tab) { ForEach(Tab.allCases, id: \.self) { Text($0.rawValue) } }.pickerStyle(.segmented)
+            }
+        }
+        .onChange(of: backup.reveal, initial: true) { _, paths in if !paths.isEmpty { tab = .recovery } }
+        .alert(item: $backup.message) { Alert(title: Text($0.title), message: Text($0.text)) }
+        .sheet(isPresented: Binding(get: { backup.askPassword != nil }, set: { if !$0 { backup.askPassword = nil } })) {
+            PasswordSheet(backup: backup)
+        }
+    }
+}
+
+/// What is happening now, and the button to start or stop.
+private struct BottomBar: View {
+    @ObservedObject var backup: BackupModel
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if let work = backup.work {
+                ProgressView().controlSize(.small)
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    Text(describe(work)).monospacedDigit().lineLimit(1)
+                }
+            } else if let last = backup.lastSuccess {
+                Text("Last backup: \(Format.date(last.finished))" + (last.offline == true ? ", on this Mac until the drive is back" : "")).foregroundStyle(.secondary)
+            } else {
+                Text("Not backed up yet").foregroundStyle(.secondary)
+            }
+            Spacer()
+            if case .backup = backup.work {
+                Button(backup.stopping ? "Stopping…" : "Stop") { backup.stopBackup() }.disabled(backup.stopping)
+            } else {
+                Button("Back Up Now") { backup.backUp() }.buttonStyle(.borderedProminent).disabled(backup.isBusy)
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 11)
+    }
+
+    private func describe(_ work: BackupModel.Work) -> String {
+        let time = Format.duration(max(1, Date().timeIntervalSince(backup.workStarted)))
+        switch work {
+        case .backup(let r) where r.filesSeen == 0 && r.toCopy > 0:
+            return "Copying what waited on this Mac to the drive: \(Format.size(r.copied)) of \(Format.size(r.toCopy)), \(time)"
+        case .backup(let r):
+            return "Backing up\(r.offline ? " to this Mac" : ""): \(Format.count(r.filesSeen, "file")) checked, \(Format.size(r.bytesRead)) read, \(Format.size(r.bytesStored)) stored, \(time)"
+        case .restore(let r): return "Restoring: \(Format.count(r.restored, "file")), \(Format.size(r.bytes)), \(time)"
+        case .cleanup: return "Cleaning up, \(time)"
+        case .delete: return "Deleting, \(time)"
+        }
+    }
+}
+
+struct PasswordSheet: View {
+    @ObservedObject var backup: BackupModel
+    @State private var password = ""
+    @State private var problem: String?
+    @State private var busy = false
+
+    var body: some View {
+        Form {
+            Section {
+                SecureField("Password", text: $password)
+                if let problem { Text(problem).foregroundStyle(.red) }
+            } header: {
+                Text("“\(backup.name)” is encrypted")
+            } footer: {
+                Text("Its key can't be read from the Keychain. After you enter the password, the key is saved there again.").foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 420, height: 220)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { backup.askPassword = nil } }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Unlock") {
+                    busy = true
+                    backup.enterPassword(password) { error in
+                        busy = false
+                        problem = error.map { "\($0)" }
+                        if error == nil {
+                            let retry = backup.askPassword
+                            backup.askPassword = nil
+                            retry?()
+                        }
+                    }
+                }
+                .disabled(password.isEmpty || busy)
+            }
+        }
+    }
+}

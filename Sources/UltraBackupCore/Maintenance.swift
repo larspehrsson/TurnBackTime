@@ -1,0 +1,202 @@
+import Foundation
+
+public struct VerifyReport {
+    public var checked = 0
+    public var bytes: Int64 = 0
+    public var problems: [String] = []
+    /// Files with at least one version that can't be fully restored.
+    public var affected: [String] = []
+}
+
+public struct CleanupReport {
+    public var expiredVersions: Int64 = 0
+    public var rewrittenFiles = 0
+    public var bytesBefore: Int64 = 0
+    public var bytesAfter: Int64 = 0
+    public var problems: [String] = []
+}
+
+extension Repository {
+    /// Reads stored data back and compares it with its checksums. `percent` below 100 checks
+    /// a random part.
+    public func verify(percent: Double = 100, progress: (VerifyReport) -> Void = { _ in }) throws -> VerifyReport {
+        try openShare()
+        try synchronizeCheck()
+        var report = VerifyReport()
+        let reader = self.reader
+        do { _ = try checkLists(reader) } catch { report.problems.append("Lists: \(error)") }
+
+        let ids = try catalog.db.query("SELECT id FROM objects ORDER BY file, offset") { $0.int(0) }
+        var damaged: [Int64] = []
+        for id in ids where percent >= 100 || Double.random(in: 0..<100) < percent {
+            try autoreleasepool {
+                let o = try catalog.object(id)
+                do {
+                    let r = try reader.record(at: o.location, expecting: .object)
+                    guard r.header.hash == o.hash else { throw UBError("Unexpected data in \(DataFile.name(o.location.file)) at \(o.location.offset)") }
+                } catch {
+                    report.problems.append("\(error)")
+                    damaged.append(id)
+                }
+                report.checked += 1
+                report.bytes += o.stored
+                progress(report)
+            }
+        }
+        var nodes: Set<Int64> = []
+        for id in damaged {
+            nodes.formUnion(try catalog.db.query("""
+                SELECT v.node FROM versions v WHERE v.metadata=?1 OR v.id IN (SELECT version FROM chunks WHERE object=?1)
+                """, [.int(id)]) { $0.int(0) })
+        }
+        report.affected = try nodes.map(place).sorted()
+        return report
+    }
+
+    private func synchronizeCheck() throws {
+        let head = try catalog.base() ?? catalog.head()  // what waits here is checked here
+        guard head.sequence > 0 else { throw UBError("Nothing has been backed up yet") }
+        guard let size = try dataFiles()[head.end.file], size >= head.end.offset else {
+            throw UBError("The newest data on the share is missing")
+        }
+    }
+
+    /// The path, with the computer in front of it when there are several.
+    private func place(of node: Int64) throws -> String {
+        let path = try path(of: node), all = try catalog.computers()
+        guard all.count > 1, let computer = try catalog.db.number("SELECT r.computer FROM versions v JOIN runs r ON r.id=v.created_run WHERE v.node=? LIMIT 1", [.int(node)]) else { return path }
+        return "\(all.first { $0.id == computer }?.name ?? "?"): \(path)"
+    }
+
+    func path(of node: Int64) throws -> String {
+        var parts: [String] = []
+        var next = node
+        while next != 0, let row = try catalog.db.query("SELECT parent, name FROM nodes WHERE id=?", [.int(next)], { ($0.int(0), $0.text(1)) }).first,
+            row.0 != Catalog.aboveRoots {
+            parts.append(row.1)
+            next = row.0
+        }
+        return "/" + parts.reversed().joined(separator: "/")
+    }
+
+    /// Forgets versions that no longer need to be kept, by the settings of the computer they are
+    /// from, then rewrites data files that are mostly unused. `minimumWaste` avoids rewriting
+    /// files to gain next to nothing. `removing` deletes everything of one computer.
+    public func cleanup(dryRun: Bool = false, removing: Computer? = nil, minimumWaste: Int64 = 16 << 20, now: Date = Date(),
+                        log: (String) -> Void = { _ in }) throws -> CleanupReport {
+        var report = CleanupReport()
+        defer { endWriting() }
+        if dryRun { try openShare(); me = try currentPlace() ?? me; try catalog.db.script("BEGIN IMMEDIATE") } else { try beginWriting(log: log) }
+        defer { if dryRun { try? catalog.db.script("ROLLBACK") } }
+
+        let all = try catalog.computers()
+        for computer in all.isEmpty ? [me] : all where computer.id != removing?.id { try expire(computer, now: now, &report) }
+        if let removing { try remove(removing, &report) }
+        try forgetUnused()
+        let files = try dataFiles()
+        report.bytesBefore = files.values.reduce(0, +)
+        report.bytesAfter = report.bytesBefore
+        var live: [Int: Int64] = [:]
+        try catalog.db.query("SELECT file, sum(stored+\(RecordHeader.size)) FROM objects GROUP BY file") { live[Int($0.int(0))] = $0.int(1) }
+        let wasteful = files.filter { number, size in
+            let waste = size - (live[number] ?? 0)
+            return waste >= minimumWaste && waste > size / 2
+        }.keys.sorted()
+        if dryRun {
+            report.rewrittenFiles = wasteful.count
+            report.bytesAfter -= wasteful.reduce(0) { $0 + files[$1]! - (live[$1] ?? 0) }
+            return report
+        }
+        guard report.expiredVersions > 0 || !wasteful.isEmpty else { return report }
+
+        // New data must never go into a file that is about to be deleted.
+        if !wasteful.isEmpty { try writer!.startNewFile() }
+        let reader = self.reader
+        for number in wasteful {
+            log("Rewriting \(DataFile.name(number))")
+            do {
+                try move(from: number, reader)
+                report.rewrittenFiles += 1
+            } catch let error as UBError where error.code == nil {
+                // Damaged. Keep the file: what is still good in it stays usable.
+                report.problems.append("\(error). \(DataFile.name(number)) is kept as it is")
+            }
+        }
+        let firstNew = try commit(run: nil, full: true)
+
+        // Only now does nothing refer to the old files any more.
+        let used = Set(try catalog.db.query("SELECT DISTINCT file FROM objects") { Int($0.int(0)) })
+        for number in files.keys where number < firstNew && !used.contains(number) {
+            do { try Disk.discard(Disk.join(directory, DataFile.name(number))) } catch { report.problems.append("\(error)") }
+        }
+        report.bytesAfter = try dataFiles().values.reduce(0, +)
+        try finishWriting(forceCatalogCopy: true)
+        return report
+    }
+
+    private func remove(_ computer: Computer, _ report: inout CleanupReport) throws {
+        try catalog.db.run("DELETE FROM versions WHERE created_run IN (SELECT id FROM runs WHERE computer=?)", [.int(computer.id)])
+        report.expiredVersions += catalog.db.changes
+        try catalog.db.run("DELETE FROM runs WHERE computer=?", [.int(computer.id)])
+        try catalog.db.run("DELETE FROM computers WHERE id=?", [.int(computer.id)])
+        if computer.root != 0 { try catalog.db.run("DELETE FROM nodes WHERE id=?", [.int(computer.root)]) }
+        // Folders without versions, above its sources, would otherwise stay.
+        try catalog.db.run("""
+            WITH RECURSIVE tree(id) AS (SELECT id FROM nodes WHERE parent=?1 UNION ALL SELECT n.id FROM nodes n JOIN tree t ON n.parent=t.id)
+            DELETE FROM nodes WHERE id IN tree
+            """, [.int(computer.root)])
+    }
+
+    private func expire(_ computer: Computer, now: Date, _ report: inout CleanupReport) throws {
+        let config = computer.id == me.id ? config : computer.config
+        let day = 86400.0
+        let replaced = String(now.timeIntervalSince1970 - Double(config.keepDays) * day)
+        let deleted = String(config.keepDeletedDays == 0 ? -1 : now.timeIntervalSince1970 - Double(config.keepDeletedDays) * day)
+        let db = catalog.db
+        try db.run("""
+            DELETE FROM versions WHERE id IN (
+                WITH ranked AS (
+                    SELECT id, kind, ended_run, row_number() OVER (PARTITION BY node ORDER BY id DESC) AS rank,
+                        max(ended_run IS NULL) OVER (PARTITION BY node) AS alive, max(ended_run) OVER (PARTITION BY node) AS last_end
+                    FROM versions WHERE created_run IN (SELECT id FROM runs WHERE computer=?4))
+                SELECT id FROM ranked WHERE ended_run IS NOT NULL AND (
+                    (NOT alive AND (SELECT finished FROM runs WHERE id=last_end) < CAST(?1 AS REAL))
+                    OR (kind<>2 AND rank>?2 AND (SELECT finished FROM runs WHERE id=ended_run) < CAST(?3 AS REAL))))
+            """, [.text(deleted), .int(Int64(config.keepVersions)), .text(replaced), .int(computer.id)])
+        report.expiredVersions += db.changes
+    }
+
+    private func forgetUnused() throws {
+        let db = catalog.db
+        try db.run("DELETE FROM chunks WHERE version NOT IN (SELECT id FROM versions)")
+        try db.run("DELETE FROM objects WHERE id NOT IN (SELECT object FROM chunks UNION SELECT metadata FROM versions WHERE metadata IS NOT NULL)")
+        repeat {
+            try db.run("DELETE FROM nodes WHERE id NOT IN (SELECT node FROM versions) AND id NOT IN (SELECT parent FROM nodes) AND parent<>\(Catalog.aboveRoots)")
+        } while db.changes > 0
+    }
+
+    /// Copies everything still needed out of a data file, and checks the copies before
+    /// pointing the catalog at them.
+    private func move(from number: Int, _ reader: DataReader) throws {
+        let objects = try catalog.db.query("SELECT id,hash,file,offset,stored,raw FROM objects WHERE file=? ORDER BY offset",
+                                           [.int(Int64(number))], Catalog.object)
+        var moved: [(Catalog.Object, Location)] = []
+        for o in objects {
+            try autoreleasepool {
+                let r = try reader.record(at: o.location, expecting: .object)
+                guard r.header.hash == o.hash else { throw UBError("Unexpected data in \(DataFile.name(number)) at \(o.location.offset)") }
+                moved.append((o, try writer!.append(r.header, r.payload)))
+            }
+        }
+        try writer!.flush()
+        let check = self.reader
+        for (o, location) in moved {
+            try autoreleasepool {
+                guard try check.record(at: location, expecting: .object).header.hash == o.hash else { throw UBError("The copy of \(DataFile.name(number)) isn't right") }
+            }
+        }
+        for (o, location) in moved {
+            try catalog.db.run("UPDATE objects SET file=?, offset=? WHERE id=?", [.int(Int64(location.file)), .int(location.offset), .int(o.id)])
+        }
+    }
+}

@@ -1,0 +1,147 @@
+import Foundation
+
+public struct BackupConfig: Codable, Equatable {
+    public var name: String
+    /// The `.ultrabackup` folder, usually on a mounted network share.
+    public var destination: String
+    /// How to connect to the network drive when it isn't there. Nil when that is left to the user.
+    public var share: NetworkShare?
+    public var sources: [String]
+    /// Files and folders inside the sources that are left out, as full paths.
+    public var excludedPaths: [String]
+    /// Patterns with .gitignore rules, relative to each source.
+    public var exclude: [String]
+    /// Skip node_modules, build output and the like, when the project file next to them shows
+    /// that they can be recreated.
+    public var skipRegenerable: Bool
+    /// Back up what symbolic links point to as well. The link stays a link, and what it points
+    /// to is backed up in its own place, so a restore puts everything back as it was.
+    public var followLinks: Bool
+    /// Nil when it only runs by hand.
+    public var schedule: Schedule?
+    /// When the drive isn't there, back up to this Mac and copy that to the drive later.
+    public var offline: Bool
+    /// The most that may wait on this Mac, in GB.
+    public var offlineLimit: Int
+    /// Old versions of a file are kept if they are among the newest `keepVersions`,
+    /// or were replaced less than `keepDays` days ago.
+    public var keepVersions: Int
+    public var keepDays: Int
+    /// How long deleted files are kept. 0 means forever.
+    public var keepDeletedDays: Int
+
+    public static let defaultExcludes = [".DS_Store", ".Trash/", ".Spotlight-V100/", ".fseventsd/", ".TemporaryItems/"]
+
+    public init(name: String, destination: String, sources: [String], excludedPaths: [String] = [], share: NetworkShare? = nil, exclude: [String] = defaultExcludes,
+                skipRegenerable: Bool = true, followLinks: Bool = false, schedule: Schedule? = nil, offline: Bool = true, offlineLimit: Int = 10, keepVersions: Int = 10, keepDays: Int = 30, keepDeletedDays: Int = 180) {
+        self.name = name
+        self.destination = destination
+        self.sources = sources
+        self.excludedPaths = excludedPaths
+        self.share = share
+        self.exclude = exclude
+        self.skipRegenerable = skipRegenerable
+        self.followLinks = followLinks
+        self.schedule = schedule
+        self.offline = offline
+        self.offlineLimit = offlineLimit
+        self.keepVersions = keepVersions
+        self.keepDays = keepDays
+        self.keepDeletedDays = keepDeletedDays
+    }
+
+    public func validate() throws {
+        guard !name.isEmpty, !name.contains("/"), !name.hasPrefix(".") else { throw UBError("\"\(name)\" can't be used as a backup name") }
+        guard !sources.isEmpty else { throw UBError("Choose at least one folder to back up") }
+        guard keepVersions >= 1, keepDays >= 0, keepDeletedDays >= 0 else { throw UBError("The settings for versions to keep aren't valid") }
+        guard offlineLimit >= 1 else { throw UBError("The limit for what waits on this Mac isn't valid") }
+        try schedule?.validate()
+        for a in sources {
+            guard a.hasPrefix("/") else { throw UBError("Source \(a) must be a full path") }
+            for b in sources where a != b && (a.hasPrefix(b + "/") || b == "/") {
+                throw UBError("Source \(a) is already included in \(b)")
+            }
+        }
+        guard Set(sources).count == sources.count else { throw UBError("The same source is listed twice") }
+    }
+}
+
+extension BackupConfig {
+    /// Settings that were added later may be missing in a file.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(name: try c.decode(String.self, forKey: .name),
+                  destination: try c.decode(String.self, forKey: .destination),
+                  sources: try c.decode([String].self, forKey: .sources),
+                  excludedPaths: try c.decode([String].self, forKey: .excludedPaths),
+                  share: try c.decodeIfPresent(NetworkShare.self, forKey: .share),
+                  exclude: try c.decode([String].self, forKey: .exclude),
+                  skipRegenerable: try c.decode(Bool.self, forKey: .skipRegenerable),
+                  followLinks: try c.decodeIfPresent(Bool.self, forKey: .followLinks) ?? false,
+                  schedule: try c.decodeIfPresent(Schedule.self, forKey: .schedule),
+                  offline: try c.decodeIfPresent(Bool.self, forKey: .offline) ?? true,
+                  offlineLimit: try c.decodeIfPresent(Int.self, forKey: .offlineLimit) ?? 10,
+                  keepVersions: try c.decode(Int.self, forKey: .keepVersions),
+                  keepDays: try c.decode(Int.self, forKey: .keepDays),
+                  keepDeletedDays: try c.decode(Int.self, forKey: .keepDeletedDays))
+    }
+}
+
+/// Where this Mac keeps its settings and catalogs.
+public struct Home {
+    public let path: String
+    let keys: KeyStore
+
+    /// False for the settings of a test.
+    public let isStandard: Bool
+
+    public init(path: String? = nil) {
+        if let other = path ?? ProcessInfo.processInfo.environment["ULTRABACKUP_HOME"] {
+            self.path = other
+            isStandard = false
+            keys = FileKeyStore(folder: other + "/keys")
+        } else {
+            self.path = NSHomeDirectory() + "/Library/Application Support/UltraBackup"
+            isStandard = true
+            keys = KeychainStore()
+        }
+    }
+
+    func folder(_ name: String) -> String { Disk.join(path, name) }
+    public func configPath(_ name: String) -> String { folder(name) + "/config.json" }
+    func catalogPath(_ name: String) -> String { folder(name) + "/catalog.sqlite" }
+
+    public func names() -> [String] {
+        ((try? Disk.list(path)) ?? []).filter { Disk.exists(configPath($0)) }
+    }
+
+    public func load(_ name: String) throws -> BackupConfig {
+        guard let data = FileManager.default.contents(atPath: configPath(name)) else {
+            throw UBError("There is no backup called \"\(name)\"")
+        }
+        do {
+            let config = try JSON.decoder().decode(BackupConfig.self, from: data)
+            try config.validate()
+            return config
+        } catch let error as DecodingError {
+            throw UBError("\(configPath(name)) isn't valid: \(error)")
+        }
+    }
+
+    public func save(_ config: BackupConfig) throws {
+        try config.validate()
+        try FileManager.default.createDirectory(atPath: folder(config.name), withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        try Disk.writeAtomically(JSON.encoder(pretty: true).encode(config), to: configPath(config.name))
+    }
+
+    /// Tells this Mac apart from others that use the same share.
+    func machineID() throws -> String {
+        let file = folder("machine-id")
+        if let data = FileManager.default.contents(atPath: file) { return String(decoding: data, as: UTF8.self) }
+        let id = UUID().uuidString
+        try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+        try Disk.writeAtomically(Data(id.utf8), to: file)
+        return id
+    }
+}
