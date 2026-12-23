@@ -30,6 +30,79 @@ final class BrowseTests: XCTestCase {
         XCTAssertEqual(try s.open().changes(in: RunInfo(id: 1, started: .distantPast, finished: Date(), complete: true)).changes, [], "not in the catalog")
     }
 
+    func testRenamedFiles() throws {
+        let s = try Sandbox()
+        s.maxFileSize = 8 << 20
+        _ = try s.create()
+        func rename(_ a: String, _ b: String) throws { try FileManager.default.moveItem(atPath: s.source + "/" + a, toPath: s.source + "/" + b) }
+        func lines(_ repo: Repository, _ run: RunInfo) throws -> [String] {
+            func short(_ path: String) -> String { String(path.dropFirst(s.source.count + 1)) }
+            return try repo.changes(in: run).changes.map { "\($0.kind) \(short($0.path))" + ($0.from.map { " < " + short($0) } ?? "") }
+        }
+        func last() throws -> Activity { try XCTUnwrap(s.open().activity().first) }
+        func counts(_ a: Activity) -> [Int64] { Change.Kind.allCases.map(a.count) }
+
+        let large = random(9_000_000)
+        for (name, data) in [("a", Data("a".utf8)), ("large", large), ("empty", Data()), ("edited", Data("1".utf8)), ("copied", Data("copied".utf8)), ("again", Data("again".utf8)), ("Case", Data("case".utf8))] { try s.write(name, data) }
+        // Identical ones, as from an archive: contents and dates don't tell them apart.
+        let date = Date(timeIntervalSince1970: 1_600_000_000)
+        for name in ["pack/x/init", "pack/y/init", "pack/z/other"] {
+            try s.write(name, "")
+            XCTAssertTrue(FileTimes.set(s.source + "/" + name, modified: 1_600_000_000_000_000_000, born: 1_600_000_000_000_000_000), "\(date)")
+        }
+        symlink("a", s.source + "/link")
+        let first = try s.backup()
+        XCTAssertEqual([first.newFiles, first.renamedFiles], [11, 0])
+        XCTAssertNil(try last().renamedFiles)
+
+        try rename("a", "b")
+        try FileManager.default.createDirectory(atPath: s.source + "/folder", withIntermediateDirectories: true)
+        try rename("large", "folder/large")
+        try rename("empty", "nothing")
+        try rename("link", "folder/link2")
+        try rename("pack", "moved")
+        try rename("Case", "case")
+        try rename("edited", "edited2")
+        try s.write("edited2", "12")
+        _ = try Sandbox.shell("/bin/cp", "-p", s.source + "/copied", s.source + "/copy")  // the original stays
+        try s.delete("again")
+        usleep(20_000)
+        try s.write("again2", "again")  // the same contents, but made separately
+        let r = try s.backup()
+        XCTAssertEqual([r.newFiles, r.changedFiles, r.renamedFiles, r.removedFiles, r.unchangedFiles], [3, 0, 8, 2, 1])
+        XCTAssertEqual(r.filesSeen, 12)
+        let expected = [
+            "renamed b < a", "renamed case < Case", "new copy", "new edited2", "renamed folder/large < large", "renamed folder/link2 < link", "deleted again", "new again2",
+            "renamed moved/x/init < pack/x/init", "renamed moved/y/init < pack/y/init", "renamed moved/z/other < pack/z/other", "renamed nothing < empty", "deleted edited",
+        ]
+        let a = try last()
+        XCTAssertEqual(Set(try lines(s.open(), a.run!)), Set(expected))
+        XCTAssertEqual(counts(a), [3, 0, 8, 2])
+        XCTAssertEqual([a.run!.newFiles, a.run!.removedFiles], [11, 10], "in the backup it stays as it was, for older versions")
+        // As an older version wrote it.
+        var old = a
+        old.renamedFiles = nil
+        XCTAssertEqual(counts(old), [11, 0, 0, 10])
+
+        // Both names can be restored, each with what it had.
+        XCTAssertEqual(try s.open().versions(of: s.source + "/large").count, 1)
+        XCTAssertEqual(try s.restore("large").1.restored, 1)
+        try s.assertRestores()
+
+        // Without the drive too, and after it is copied to the drive.
+        Darwin.rename(s.share, s.share + "-away")
+        try rename("b", "c")
+        let offline = try s.backup()
+        XCTAssertTrue(offline.offline)
+        XCTAssertEqual([offline.newFiles, offline.renamedFiles, offline.removedFiles], [0, 1, 0])
+        XCTAssertEqual(try lines(s.open(), last().run!), ["renamed c < b"])
+        let run = try last().run!
+        Darwin.rename(s.share + "-away", s.share)
+        try s.backup()
+        XCTAssertEqual(try lines(s.open(), run), ["renamed c < b"])
+        try s.assertRestores()
+    }
+
     func testLatestChangesAreLimited() throws {
         var r = BackupReport()
         for i in 0..<1000 { r.found("/\(i)", .new) }

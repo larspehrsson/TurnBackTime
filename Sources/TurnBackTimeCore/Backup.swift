@@ -7,6 +7,8 @@ public struct BackupReport {
     public var changedFiles = 0
     public var unchangedFiles = 0
     public var removedFiles = 0
+    /// Files that only got another name or place. Until the end, they are new and deleted ones.
+    public var renamedFiles = 0
     public var bytesRead: Int64 = 0
     /// What was added to the share, after leaving out duplicates and compressing.
     public var bytesStored: Int64 = 0
@@ -43,7 +45,7 @@ public struct BackupReport {
         (current, recent) = (r.current, r.recent ?? [])
     }
 
-    public var filesSeen: Int { newFiles + changedFiles + unchangedFiles + waitingFiles }
+    public var filesSeen: Int { newFiles + changedFiles + unchangedFiles + renamedFiles + waitingFiles }
 }
 
 public struct Cancelled: Error, CustomStringConvertible, LocalizedError {
@@ -133,6 +135,7 @@ public final class Backup {
         func fill() {
             activity.finished = Date()
             if repo.isOffline { activity.offline = true }
+            if backup.report.renamedFiles > 0 { activity.renamedFiles = backup.report.renamedFiles }
             if backup.report.waitingFiles > 0 { activity.waitingFiles = backup.report.waitingFiles }
         }
         do {
@@ -195,6 +198,11 @@ public final class Backup {
         }
         try backup.commit(final: true)
         try repo.finishWriting()
+        if report.newFiles > 0 && report.removedFiles > 0, let renamed = try? repo.renames(in: run.id).count {
+            report.renamedFiles = renamed
+            report.newFiles -= renamed
+            report.removedFiles -= renamed
+        }
         return backup.report
     }
 

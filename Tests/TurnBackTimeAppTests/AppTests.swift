@@ -733,6 +733,16 @@ final class AppTests: XCTestCase {
         }
     }
 
+    func testFormerNames() {
+        for (from, to, former) in [
+            ("/u/a/draft.txt", "/u/a/final.txt", "draft.txt"), ("/u/photos/1.jpg", "/u/pictures/1.jpg", "photos/1.jpg"), ("/u/old/x/1.jpg", "/u/new/x/1.jpg", "old/x/1.jpg"),
+            ("/u/a/1.jpg", "/u/a/sub/1.jpg", "a/1.jpg"), ("/u/a/sub/1.jpg", "/u/a/1.jpg", "sub/1.jpg"), ("/u/a/1.jpg", "/u/a/sub/2.jpg", "1.jpg"), ("/1", "/a/1", "1"),
+        ] { XCTAssertEqual(Change(id: 1, path: to, kind: .renamed, size: 1, from: from).former, former, "\(from) \(to)") }
+        XCTAssertNil(Change(id: 1, path: "/a", kind: .new, size: 1).former)
+        XCTAssertEqual(Change(id: 1, path: "/u/b/1", kind: .renamed, size: 1, from: "/u/a/1").explanation, "Moved from /u/a/1")
+        XCTAssertEqual(Change(id: 1, path: "/u/b/2", kind: .renamed, size: 1, from: "/u/a/1").explanation, "Renamed from /u/a/1")
+    }
+
     @MainActor func testLog() throws {
         let noon = Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: Date())!
         func entry(_ hoursAgo: Double, _ change: (inout Activity) -> Void = { _ in }) -> Activity {
@@ -748,13 +758,16 @@ final class AppTests: XCTestCase {
             entry(2) { $0.run!.changedFiles = 3; $0.offline = true; $0.warnings = ["a", "b"]; $0.waitingFiles = 1 },
             entry(24, failed("It broke\nbadly")), entry(25, failed("away", .unreachable)), entry(26, failed("busy", .busy)),
             entry(49) { $0.cancelled = true; $0.error = "Stopped"; $0.run = nil }, entry(50) { $0.run = nil },
+            entry(51) { ($0.run!.newFiles, $0.run!.removedFiles, $0.renamedFiles) = (5, 3, 3) },
+            entry(52) { ($0.run!.newFiles, $0.run!.changedFiles, $0.run!.removedFiles, $0.renamedFiles) = (2, 1, 4, 2) },
         ]
         let days = LogDay.days(all)
-        XCTAssertEqual(days.map(\.entries.count), [4, 3, 2])
+        XCTAssertEqual(days.map(\.entries.count), [4, 3, 4])
         XCTAssertEqual(days[0].title, Format.day(Date()))
         XCTAssertEqual(days.flatMap(\.entries).map(\.summary), [
             "\(1234.formatted()) new, 1 changed, 2 deleted", "Nothing new", "Nothing new", "3 changed, kept on this Mac, 2 warnings",
             "It broke", "Waiting for the drive", "Waiting for another computer", "Stopped", "Backed up",
+            "2 new, 3 renamed", "1 changed, 2 renamed, 2 deleted",
         ])
         let ids = days.flatMap(\.entries).map(\.id)
         XCTAssertEqual(Set(ids.map(AnyHashable.init) + days.map { AnyHashable($0.id) }).count, all.count + days.count, "days and lines too")

@@ -13,6 +13,8 @@ public struct Activity: Codable {
     public var offline: Bool?
     /// Files that didn't fit on this Mac and wait for the drive.
     public var waitingFiles: Int?
+    /// Files that only got another name or place. `run` counts each as a new and a deleted one.
+    public var renamedFiles: Int?
 
     public enum Cause: String, Codable {
         /// Stopped by the user.
@@ -29,6 +31,17 @@ public struct Activity: Codable {
         self.started = started
         self.finished = finished
         self.run = run
+    }
+
+    public func count(_ kind: Change.Kind) -> Int64 {
+        guard let run else { return 0 }
+        let renamed = Int64(renamedFiles ?? 0)
+        switch kind {
+        case .new: return max(0, run.newFiles - renamed)
+        case .changed: return run.changedFiles
+        case .renamed: return renamed
+        case .deleted: return max(0, run.removedFiles - renamed)
+        }
     }
 }
 

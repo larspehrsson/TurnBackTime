@@ -155,7 +155,7 @@ struct Run: ParsableCommand {
             })
         }
         line.clear()
-        print("\(dryRun ? "Would back up" : "Backed up") \(r.newFiles.formatted()) new and \(count(r.changedFiles, "changed file")). \(r.unchangedFiles.formatted()) unchanged, \(r.removedFiles.formatted()) deleted.")
+        print("\(dryRun ? "Would back up" : "Backed up") \(r.newFiles.formatted()) new and \(count(r.changedFiles, "changed file")). \(r.unchangedFiles.formatted()) unchanged, \(r.removedFiles.formatted()) deleted\(r.renamedFiles > 0 ? ", \(r.renamedFiles.formatted()) renamed" : "").")
         if dryRun { print("Up to \(size(r.bytesRead)) to read.") } else {
             print("Read \(size(r.bytesRead)), stored \(size(r.bytesStored)), in \(String(format: "%.1f", Date().timeIntervalSince(start))) seconds.")
         }

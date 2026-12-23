@@ -46,8 +46,8 @@ struct LogEntry: Identifiable {
         if a.cause == .busy { return "Waiting for another computer" }
         if !a.cancelled, let error = a.error { return error.split(separator: "\n").first.map(String.init) ?? "Failed" }
         var parts: [String] = []
-        if let r = a.run {
-            parts = [(r.newFiles, "new"), (r.changedFiles, "changed"), (r.removedFiles, "deleted")].filter { $0.0 > 0 }.map { "\($0.0.formatted()) \($0.1)" }
+        if a.run != nil {
+            for kind in Change.Kind.allCases where a.count(kind) > 0 { parts.append("\(a.count(kind).formatted()) \(kind.title.lowercased())") }
             if parts.isEmpty && !a.cancelled { parts = ["Nothing new"] }
         }
         if a.cancelled { parts.insert("Stopped", at: 0) }
@@ -123,16 +123,24 @@ private struct LogDetails: View {
             if let error = a.error, !a.cancelled { Text(error).textSelection(.enabled) }
             if let r = a.run {
                 Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 5) {
-                    row("New files", r.newFiles.formatted(), "Read", Format.size(r.bytesRead))
-                    row("Changed files", r.changedFiles.formatted(), "Compressed to", Format.compressed(r.bytesRead, to: r.bytesStored))
-                    row("Deleted files", r.removedFiles.formatted(), "Duration", Format.duration(entry.duration))
-                    row("Files in total", "\(r.totalFiles.formatted()) (\(Format.size(r.totalBytes)))", "Speed", Format.speed(r.bytesRead, entry.duration))
+                    row("New files", a.count(.new).formatted(), "Read", Format.size(r.bytesRead))
+                    row("Changed files", a.count(.changed).formatted(), "Compressed to", Format.compressed(r.bytesRead, to: r.bytesStored))
+                    let deleted = a.count(.deleted).formatted(), total = "\(r.totalFiles.formatted()) (\(Format.size(r.totalBytes)))"
+                    let duration = Format.duration(entry.duration), speed = Format.speed(r.bytesRead, entry.duration)
+                    if a.count(.renamed) > 0 {
+                        row("Renamed files", a.count(.renamed).formatted(), "Duration", duration)
+                        row("Deleted files", deleted, "Speed", speed)
+                        row("Files in total", total, "", "")
+                    } else {
+                        row("Deleted files", deleted, "Duration", duration)
+                        row("Files in total", total, "Speed", speed)
+                    }
                 }
                 .help("“Compressed to” is what this backup added to the drive. What was there already isn't stored again.")
             }
             if let r = a.run, r.newFiles + r.changedFiles + r.removedFiles > 0 {
                 Button(showsFiles ? "Hide Files" : "Show Files") { showsFiles.toggle() }.buttonStyle(.link)
-                if showsFiles { ChangesView(backup: backup, run: r).frame(height: 260).border(.separator) }
+                if showsFiles { ChangesView(backup: backup, activity: a).frame(height: 260).border(.separator) }
             }
             if a.offline == true { Text("The drive wasn't there. What is new is kept on this Mac, and copied when the drive is back.") }
             if let n = a.waitingFiles { Text("\(Format.count(n, "file")) didn't fit on this Mac and \(n == 1 ? "waits" : "wait") for the drive.") }

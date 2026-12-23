@@ -17,8 +17,8 @@ struct DetailsPanel: View {
                     ChangesTable(backup: backup, changes: report.recent.reversed())
                 }
             }
-        } else if let run = backup.activity.first(where: { $0.run != nil })?.run {
-            ChangesView(backup: backup, run: run)
+        } else if let last = backup.activity.first(where: { $0.run != nil }) {
+            ChangesView(backup: backup, activity: last)
         } else {
             Text("After a backup, this shows what it did.").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -28,7 +28,7 @@ struct DetailsPanel: View {
 /// What one backup did with every file.
 struct ChangesView: View {
     @ObservedObject var backup: BackupModel
-    var run: RunInfo
+    var activity: Activity
     @State var list: ChangeList?
     @State private var kind: Change.Kind?
     @State private var order = [KeyPathComparator(\Change.path)]
@@ -38,7 +38,7 @@ struct ChangesView: View {
             HStack {
                 Picker("Show", selection: $kind) {
                     Text("All").tag(Change.Kind?.none)
-                    ForEach(Change.Kind.allCases, id: \.self) { Text("\($0.title) (\(count($0).formatted()))").tag(Optional($0)) }
+                    ForEach(kinds, id: \.self) { Text("\($0.title) (\(counted.count($0).formatted()))").tag(Optional($0)) }
                 }
                 .pickerStyle(.segmented).labelsHidden().fixedSize()
                 Spacer()
@@ -52,23 +52,27 @@ struct ChangesView: View {
                 ChangesTable(backup: backup, changes: shown, order: $order)
             }
         }
-        .task(id: run.started) { list = await backup.changes(in: run) ?? ChangeList() }
+        .task(id: activity.started) {
+            guard let run = activity.run else { return }
+            list = await backup.changes(in: run) ?? ChangeList()
+        }
     }
 
     private var shown: [Change] { (list?.changes ?? []).filter { kind == nil || $0.kind == kind }.sorted(using: order) }
 
-    private func count(_ kind: Change.Kind) -> Int64 {
-        switch kind {
-        case .new: run.newFiles
-        case .changed: run.changedFiles
-        case .deleted: run.removedFiles
-        }
+    /// Older versions didn't write down what was renamed, but the list knows.
+    private var counted: Activity {
+        var a = activity
+        a.renamedFiles = a.renamedFiles ?? list?.counts[.renamed]
+        return a
     }
 
+    private var kinds: [Change.Kind] { Change.Kind.allCases.filter { $0 != .renamed || counted.count($0) > 0 } }
+
     private var note: String? {
-        guard let list else { return nil }
+        guard let list, let run = activity.run else { return nil }
         let known = list.counts.values.reduce(0, +)
-        if Int64(known) < run.newFiles + run.changedFiles + run.removedFiles { return "Versions that aren't kept any more are left out" }
+        if Int64(known + list.counts[.renamed, default: 0]) < run.newFiles + run.changedFiles + run.removedFiles { return "Versions that aren't kept any more are left out" }
         return list.changes.count < known ? "Only the \(ChangeList.limit.formatted()) largest of a kind are listed" : nil
     }
 }
@@ -83,12 +87,12 @@ private struct ChangesTable: View {
     var body: some View {
         Table(changes, selection: $selected, sortOrder: order ?? .constant([])) {
             TableColumn("Name", value: \.name) { c in
-                Label { Text(c.name).lineLimit(1).truncationMode(.middle) } icon: { Image(systemName: c.kind.symbol).foregroundStyle(c.kind.color) }
-                    .help(c.kind.title)
+                Label { title(c).lineLimit(1).truncationMode(.middle) } icon: { Image(systemName: c.kind.symbol).foregroundStyle(c.kind.color) }
+                    .help(c.explanation)
             }
             .width(min: 120, ideal: 200)
             TableColumn("Folder", value: \.path) { c in
-                Text(OverviewTab.short((c.path as NSString).deletingLastPathComponent)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(c.path)
+                Text(OverviewTab.short(c.folder)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(c.path)
             }
             .width(min: 120, ideal: 240)
             TableColumn("Size", value: \.bytes) { c in
@@ -104,19 +108,42 @@ private struct ChangesTable: View {
         } primaryAction: { backup.reveal = paths($0) }
     }
 
+    private func title(_ c: Change) -> Text {
+        guard let old = c.former else { return Text(c.name) }
+        return Text(c.name) + Text("  was \(old)").foregroundStyle(.secondary)
+    }
+
     private func paths(_ ids: Set<Change.ID>) -> [String] { changes.filter { ids.contains($0.id) }.map(\.path) }
 }
 
-private extension Change {
+extension Change {
     var name: String { (path as NSString).lastPathComponent }
+    var folder: String { (path as NSString).deletingLastPathComponent }
     var bytes: Int64 { size ?? 0 }
+
+    /// What it was called before, with as many of its folders as it takes to see the difference.
+    var former: String? {
+        guard let from else { return nil }
+        let old = (from as NSString).pathComponents, new = (path as NSString).pathComponents
+        var common = 0
+        while common < min(old.count, new.count) - 1, old[common] == new[common] { common += 1 }
+        // Moved into a folder next to it: only its name, which is still the same, would say nothing.
+        if common == old.count - 1, old.last == new.last, common > 1 { common -= 1 }
+        return old[common...].joined(separator: "/")
+    }
+
+    var explanation: String {
+        guard let from else { return kind.title }
+        return ((from as NSString).lastPathComponent == name ? "Moved from " : "Renamed from ") + OverviewTab.short(from)
+    }
 }
 
-private extension Change.Kind {
+extension Change.Kind {
     var title: String {
         switch self {
         case .new: "New"
         case .changed: "Changed"
+        case .renamed: "Renamed"
         case .deleted: "Deleted"
         }
     }
@@ -126,6 +153,7 @@ private extension Change.Kind {
         switch self {
         case .new: "plus.circle.fill"
         case .changed: "pencil.circle.fill"
+        case .renamed: "arrow.right.circle.fill"
         case .deleted: "minus.circle.fill"
         }
     }
@@ -134,6 +162,7 @@ private extension Change.Kind {
         switch self {
         case .new: .green
         case .changed: .blue
+        case .renamed: .purple
         case .deleted: .red
         }
     }
