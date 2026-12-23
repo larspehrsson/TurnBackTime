@@ -82,10 +82,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 enum Format {
     static func size(_ bytes: Int64) -> String { ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
 
-    /// With how much smaller it became, if it did: a little data can take more than it saves.
+    /// How much smaller it became, in percent. 0 if it didn't: a little data can take more than it saves.
+    private static func saved(_ bytes: Int64, _ stored: Int64) -> Int {
+        bytes > 0 ? min(99, max(0, Int((100 * Double(bytes - stored) / Double(bytes)).rounded()))) : 0
+    }
+
     static func compressed(_ bytes: Int64, to stored: Int64) -> String {
-        let saved = bytes > 0 ? Int((100 * Double(bytes - stored) / Double(bytes)).rounded()) : 0
-        return size(stored) + (saved > 0 ? " (−\(min(saved, 99))%)" : "")
+        let saved = saved(bytes, stored)
+        return size(stored) + (saved > 0 ? " (−\(saved)%)" : "")
+    }
+
+    /// What a running backup has done so far, with the most important part last.
+    static func progress(_ r: BackupReport) -> [String] {
+        let checked = count(r.filesSeen, "file") + " checked"
+        if r.bytesRead == 0 { return [checked] }
+        if saved(r.bytesRead, r.bytesStored) == 0 { return [checked, "\(size(r.bytesRead)) read, \(size(r.bytesStored)) stored"] }
+        return [checked, "\(size(r.bytesRead)) compressed to \(compressed(r.bytesRead, to: r.bytesStored))"]
     }
 
     private static let relative: DateFormatter = {

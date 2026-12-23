@@ -306,12 +306,44 @@ final class AppTests: XCTestCase {
         XCTAssertNotNil(node(tree(model).0, "file.txt"))
     }
 
+    /// The bar at the bottom changes all the time then, and starts with next to nothing to say.
+    @MainActor func testWindowDuringABackup() throws {
+        let model = try makeBackup()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: BackupView(backup: model).environmentObject(AppModel(home: model.home)))
+        defer { window.close() }
+        window.contentView?.layoutSubtreeIfNeeded()
+        for i in 0..<5 {
+            try write("folder/large \(i)", String(repeating: "line \(i)\n", count: 300_000))
+            model.backUp()
+            XCTAssertTrue(model.isBusy)
+            wait("backup") {
+                window.contentView?.layoutSubtreeIfNeeded()
+                window.contentView?.display()
+                return !model.isBusy
+            }
+        }
+        for texts in [["a", "a"], ["a"], []] {
+            let view = NSHostingView(rootView: FittingText(texts: texts).frame(width: 100))
+            view.layoutSubtreeIfNeeded()
+        }
+    }
+
     func testCompressedSize() {
         XCTAssertEqual(Format.compressed(1_414_860_909, to: 1_278_471_111), "\(Format.size(1_278_471_111)) (−10%)")
         XCTAssertEqual(Format.compressed(1_000_000_000, to: 1000), "\(Format.size(1000)) (−99%)")
         for (read, stored) in [(0, 0), (0, 300), (6, 98), (1000, 1000), (1000, 999)] as [(Int64, Int64)] {
             XCTAssertEqual(Format.compressed(read, to: stored), Format.size(stored))
         }
+
+        var r = BackupReport()
+        (r.newFiles, r.unchangedFiles) = (3, 550)
+        XCTAssertEqual(Format.progress(r), ["553 files checked"])
+        (r.bytesRead, r.bytesStored) = (6, 98)
+        XCTAssertEqual(Format.progress(r), ["553 files checked", "6 bytes read, 98 bytes stored"])
+        (r.bytesRead, r.bytesStored) = (1_414_860_909, 1_278_471_111)
+        XCTAssertEqual(Format.progress(r), ["553 files checked", "\(Format.size(1_414_860_909)) compressed to \(Format.size(1_278_471_111)) (−10%)"])
     }
 
     @MainActor func testUpdatesWaitForBackups() {
@@ -355,6 +387,11 @@ final class AppTests: XCTestCase {
         try draw("updates", UpdateSettings())
         var run = RunInfo(id: 1, started: Date() - 16, finished: Date(), complete: true)
         (run.newFiles, run.bytesRead, run.bytesStored, run.totalBytes) = (123_553, 141_486_090_900, 127_847_111_100, 141_486_090_900)
+        var report = BackupReport()
+        (report.newFiles, report.bytesRead, report.bytesStored) = (123_553, run.bytesRead, run.bytesStored)
+        let parts = Format.progress(report) + ["1h 6m 40s"]
+        let texts = ["Backing up: " + parts.joined(separator: ", "), "Backing up: " + parts.suffix(2).joined(separator: ", ")]
+        for width in [620, 500, 400] as [CGFloat] { try draw("progress-\(Int(width))", FittingText(texts: texts).padding(8).frame(width: width)) }
         try draw("activity-large", ActivityCard(activity: Activity(started: Date() - 4000, finished: Date(), run: run)).padding(20).frame(width: 800))
         _ = try Repository.create(BackupConfig(name: "Empty", destination: root + "/share/Empty.turnbacktime", sources: [source]), password: nil, home: model.home)
         let empty = try BackupModel(name: "Empty", home: model.home)

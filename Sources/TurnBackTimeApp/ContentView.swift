@@ -140,6 +140,18 @@ struct BackupView: View {
     }
 }
 
+/// One line, the longest of these that fits.
+struct FittingText: View {
+    var texts: [String]
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            ForEach(texts.indices, id: \.self) { Text(texts[$0]).monospacedDigit().lineLimit(1) }  // two can be the same
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 /// What is happening now, and the button to start or stop.
 private struct BottomBar: View {
     @ObservedObject var backup: BackupModel
@@ -149,8 +161,9 @@ private struct BottomBar: View {
             if let work = backup.work {
                 ProgressView().controlSize(.small)
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
-                    Text(describe(work)).monospacedDigit().lineLimit(1)
+                    FittingText(texts: describe(work))
                 }
+                .layoutPriority(1)
             } else if let last = backup.lastSuccess {
                 Text("Last backup: \(Format.date(last.finished))" + (last.offline == true ? ", on this Mac until the drive is back" : "")).foregroundStyle(.secondary)
             } else {
@@ -167,16 +180,17 @@ private struct BottomBar: View {
         .padding(.vertical, 11)
     }
 
-    private func describe(_ work: BackupModel.Work) -> String {
+    private func describe(_ work: BackupModel.Work) -> [String] {
         let time = Format.duration(max(1, Date().timeIntervalSince(backup.workStarted)))
         switch work {
         case .backup(let r) where r.filesSeen == 0 && r.toCopy > 0:
-            return "Copying what waited on this Mac to the drive: \(Format.size(r.copied)) of \(Format.size(r.toCopy)), \(time)"
+            return ["Copying what waited on this Mac to the drive: \(Format.size(r.copied)) of \(Format.size(r.toCopy)), \(time)"]
         case .backup(let r):
-            return "Backing up\(r.offline ? " to this Mac" : ""): \(Format.count(r.filesSeen, "file")) checked, \(Format.size(r.bytesRead)) read, \(Format.size(r.bytesStored)) stored, \(time)"
-        case .restore(let r): return "Restoring: \(Format.count(r.restored, "file")), \(Format.size(r.bytes)), \(time)"
-        case .cleanup: return "Cleaning up, \(time)"
-        case .delete: return "Deleting, \(time)"
+            let parts = Format.progress(r) + [time]
+            return ["Backing up\(r.offline ? " to this Mac" : ""): " + parts.joined(separator: ", "), "Backing up: " + parts.suffix(2).joined(separator: ", ")]
+        case .restore(let r): return ["Restoring: \(Format.count(r.restored, "file")), \(Format.size(r.bytes)), \(time)"]
+        case .cleanup: return ["Cleaning up, \(time)"]
+        case .delete: return ["Deleting, \(time)"]
         }
     }
 }
