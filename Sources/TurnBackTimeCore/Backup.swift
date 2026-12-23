@@ -24,6 +24,25 @@ public struct BackupReport {
     /// What was kept on this Mac earlier, while it is copied to the drive.
     public var copied: Int64 = 0
     public var toCopy: Int64 = 0
+    /// The file or folder that it is at now.
+    public var current: String?
+    /// The latest of what it found, oldest first.
+    public private(set) var recent: [Change] = []
+    private var found: Int64 = 0
+
+    mutating func found(_ path: String, _ kind: Change.Kind, size: Int64? = nil) {
+        found += 1
+        recent.append(Change(id: found, path: path, kind: kind, size: size))
+        if recent.count >= 400 { recent.removeFirst(200) }
+    }
+
+    /// Shows what another process does.
+    public init(_ r: Running) {
+        unchangedFiles = r.filesSeen
+        (bytesRead, bytesStored, offline, copied, toCopy) = (r.bytesRead, r.bytesStored, r.offline, r.copied, r.toCopy)
+        (current, recent) = (r.current, r.recent ?? [])
+    }
+
     public var filesSeen: Int { newFiles + changedFiles + unchangedFiles + waitingFiles }
 }
 
@@ -76,6 +95,7 @@ public final class Backup {
 
     private var pending: [Pending] = []
     private var pendingBytes: Int64 = 0
+    private var foldersSeen = 0
     private var lastCommitBytes: Int64 = 0
     private var lastCommitTime = Date()
     private var lastShown = Date.distantPast
@@ -182,7 +202,8 @@ public final class Backup {
         guard !dryRun, force || Date().timeIntervalSince(lastShown) > 1 else { return }
         lastShown = Date()
         repo.home.setRunning(Running(process: getpid(), started: run.started, filesSeen: report.filesSeen, bytesRead: report.bytesRead, bytesStored: report.bytesStored,
-                                      offline: report.offline, copied: report.copied, toCopy: report.toCopy), config.name)
+                                      offline: report.offline, copied: report.copied, toCopy: report.toCopy,
+                                      current: report.current, recent: report.recent.suffix(200)), config.name)
     }
 
     private func commit(final: Bool) throws {
@@ -353,7 +374,7 @@ public final class Backup {
                 if let v = child.version, !dryRun { try catalog.end(version: v, run: run.id) }
                 try removeOutside(roots, above: above, node: child.node, path: childPath)
             } else {
-                try remove(child.node)
+                try remove(child.node, childPath)
             }
         }
     }
@@ -362,7 +383,9 @@ public final class Backup {
         dryRun ? -1 : try catalog.addNode(parent: parent, name: name)
     }
 
-    private func remove(_ node: Int64) throws {
+    private func remove(_ node: Int64, _ path: String) throws {
+        let before = report.removedFiles
+        defer { if report.removedFiles > before { report.found(path, .deleted) } }
         for v in try catalog.currentVersions(under: node) {
             if v.kind != .folder { report.removedFiles += 1 }
             if !dryRun { try catalog.end(version: v.id, run: run.id) }
@@ -380,6 +403,9 @@ public final class Backup {
 
     private func scanFolder(_ path: String, node: Int64, relative: String, device: dev_t) throws {
         if cancelled() { throw Cancelled() }
+        report.current = path
+        foldersSeen += 1
+        if foldersSeen % 50 == 0 { progress(report) }
         let names: [String]
         do {
             names = try Disk.list(path)
@@ -434,7 +460,7 @@ public final class Backup {
                 if let v = c.version, !dryRun { try catalog.end(version: v, run: run.id) }
                 try removeOutside(scanned, above: aboveScanned, node: c.node, path: childPath)
             } else {
-                try remove(c.node)
+                try remove(c.node, childPath)
             }
         }
     }
@@ -463,13 +489,13 @@ public final class Backup {
         case S_IFDIR: kind = .folder
         case S_IFLNK: kind = .symlink
         default:  // sockets, pipes and devices have nothing to back up
-            if let n = existing?.node { try remove(n) }
+            if let n = existing?.node { try remove(n, path) }
             return
         }
         if kind == .symlink && config.followLinks, let text = Disk.linkText(path) { links.append((path, text)) }
         var previous = existing
         if let was = existing?.kind, was != kind {
-            try remove(existing!.node)
+            try remove(existing!.node, path)
             previous?.version = nil
             previous?.kind = nil
         }
@@ -504,11 +530,11 @@ public final class Backup {
                 return
             }
             guard let metadata = readMetadataOrWarn(path) else { return }
-            try save(node: node, previous: previous, kind: kind, info: info, link: target,
+            try save(path, node: node, previous: previous, kind: kind, info: info, link: target,
                      metadata: metadata.data.map { try store([$0])[0] })
         case .folder:
             if !same && !dryRun, let metadata = readMetadataOrWarn(path) {
-                try save(node: node, previous: previous, kind: kind, info: info, metadata: metadata.data.map { try store([$0])[0] })
+                try save(path, node: node, previous: previous, kind: kind, info: info, metadata: metadata.data.map { try store([$0])[0] })
             }
             try scanFolder(path, node: node, relative: relative, device: device)
         }
@@ -534,7 +560,7 @@ public final class Backup {
     /// Records the state of one file. If only its dates, permissions or attributes changed,
     /// the current version is updated: a new version always means new contents.
     @discardableResult
-    private func save(node: Int64, previous: Catalog.Child?, kind: FileKind, info: stat, size: Int64 = 0,
+    private func save(_ path: String, node: Int64, previous: Catalog.Child?, kind: FileKind, info: stat, size: Int64 = 0,
                       link: String? = nil, metadata: Int64?, chunks: [Int64] = []) throws -> Bool {
         var isNew = true
         var v = VersionRow(node: node, createdRun: run.id, kind: kind, size: kind == .symlink ? info.st_size : size,
@@ -550,9 +576,11 @@ public final class Backup {
             } else {
                 try catalog.end(version: old, run: run.id)
                 report.changedFiles += 1
+                report.found(path, .changed, size: v.size)
             }
         } else if kind != .folder {
             report.newFiles += 1
+            report.found(path, .new, size: v.size)
         }
         try catalog.put(v)
         return isNew
@@ -634,6 +662,8 @@ public final class Backup {
 
     private func process(_ jobs: [Job]) throws {
         guard !jobs.isEmpty else { return }
+        report.current = jobs[0].file.path
+        progress(report)
         var results = [Result<(Data, Data), BackupError>](repeating: .success((Data(), Data())), count: jobs.count)
         let cipher = repo.cipher
         results.withUnsafeMutableBufferPointer { out in
@@ -702,7 +732,7 @@ public final class Backup {
     private func finish(_ file: Pending) throws {
         if let error = file.error {
             if error.code == ENOENT {  // deleted while we were busy
-                if file.previous?.version != nil { try remove(file.node) }
+                if file.previous?.version != nil { try remove(file.node, file.path) }
             } else {
                 warn(error.message)  // the version we already have stays the current one
             }
@@ -716,7 +746,7 @@ public final class Backup {
             warn("\(file.path) changed while it was being backed up. The next backup will read it again")
         }
         let metadata = try file.metadata.map { try store([$0])[0] }
-        let isNew = try save(node: file.node, previous: file.previous, kind: .file, info: file.info, size: file.size,
+        let isNew = try save(file.path, node: file.node, previous: file.previous, kind: .file, info: file.info, size: file.size,
                              metadata: metadata, chunks: file.chunks)
         if isNew && !isMixed { try keepCopies(file, metadata: metadata) }
     }

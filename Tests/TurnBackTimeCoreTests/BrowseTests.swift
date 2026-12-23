@@ -2,6 +2,51 @@ import XCTest
 @testable import TurnBackTimeCore
 
 final class BrowseTests: XCTestCase {
+    func testChangesOfABackup() throws {
+        let s = try Sandbox()
+        _ = try s.create()
+        func changes(_ n: Int, limit: Int = 5000) throws -> ChangeList { let r = try s.open(); return try r.changes(in: r.catalog.runs()[n], limit: limit) }
+        func text(_ list: ChangeList) -> [String] { list.changes.map { "\($0.kind) \($0.path.dropFirst(s.source.count + 1)) \($0.size ?? -1)" } }
+        for name in ["a", "b", "folder/c", "folder/d"] { try s.write(name, name) }
+        var seen: [Change] = [], at: Set<String> = []
+        func backup() throws { _ = try Backup.run(s.open(), progress: { r in seen = r.recent; if let c = r.current { at.insert(c) } }) }
+        try backup()
+        XCTAssertEqual(text(try changes(0)), ["new a 1", "new b 1", "new folder/c 8", "new folder/d 8"])
+        XCTAssertEqual(Set(seen.map(\.path)), Set(["a", "b", "folder/c", "folder/d"].map { s.source + "/" + $0 }))
+        XCTAssertTrue(at.contains { $0.hasPrefix(s.source) })
+
+        usleep(20_000)
+        try s.write("a", "longer")
+        try s.write("e", "new")
+        try FileManager.default.removeItem(atPath: s.source + "/folder")
+        try backup()
+        XCTAssertEqual(text(try changes(1)), ["changed a 6", "new e 3", "deleted folder/c 8", "deleted folder/d 8"])
+        XCTAssertEqual(try changes(1).counts, [.changed: 1, .new: 1, .deleted: 2])
+        XCTAssertEqual(text(try changes(0)).count, 4, "still what the first one did")
+        XCTAssertEqual(text(try changes(0, limit: 2)), ["new folder/c 8", "new folder/d 8"], "the largest ones")
+        XCTAssertEqual(try changes(0, limit: 2).counts, [.new: 4])
+        try backup()
+        XCTAssertEqual(try changes(2).changes, [])
+        XCTAssertEqual(try s.open().changes(in: RunInfo(id: 1, started: .distantPast, finished: Date(), complete: true)).changes, [], "not in the catalog")
+    }
+
+    func testLatestChangesAreLimited() throws {
+        var r = BackupReport()
+        for i in 0..<1000 { r.found("/\(i)", .new) }
+        XCTAssertLessThanOrEqual(r.recent.count, 400)
+        XCTAssertGreaterThanOrEqual(r.recent.count, 200)
+        XCTAssertEqual(r.recent.last?.path, "/999")
+        XCTAssertEqual(Set(r.recent.map(\.id)).count, r.recent.count)
+        var running = Running(process: 1, started: Date(), filesSeen: 7)
+        (running.current, running.recent) = ("/here", r.recent)
+        let shown = BackupReport(try JSON.decoder().decode(Running.self, from: JSON.encoder().encode(running)))
+        XCTAssertEqual(shown.recent, r.recent)
+        XCTAssertEqual([shown.current, "\(shown.filesSeen)"], ["/here", "7"])
+        // From a version that didn't say.
+        (running.current, running.recent) = (nil, nil)
+        XCTAssertEqual(BackupReport(try JSON.decoder().decode(Running.self, from: JSON.encoder().encode(running))).recent, [])
+    }
+
     func testTreeAtDifferentMoments() throws {
         let s = try Sandbox()
         try s.write("dir/a_1.txt", "one")

@@ -177,6 +177,9 @@ public struct Running: Codable {
     public var offline = false
     public var copied: Int64 = 0
     public var toCopy: Int64 = 0
+    /// See `BackupReport`. Nil from a version that didn't say.
+    public var current: String?
+    public var recent: [Change]?
 
     /// Whether another process of ours is really still there. After a crash, its number may be
     /// somebody else's by now.

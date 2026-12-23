@@ -210,15 +210,10 @@ final class BackupModel: ObservableObject, Identifiable {
     func checkElsewhere() {
         if work != nil && elsewhere == nil { return }  // our own work
         if let running = home.running(name), running.process != getpid() {
-            var report = BackupReport()
-            report.unchangedFiles = running.filesSeen
-            report.bytesRead = running.bytesRead
-            report.bytesStored = running.bytesStored
-            (report.offline, report.copied, report.toCopy) = (running.offline, running.copied, running.toCopy)
             if elsewhere == nil { stopping = false }
             elsewhere = running
             workStarted = running.started
-            work = .backup(report)
+            work = .backup(BackupReport(running))
         } else if elsewhere != nil {
             elsewhere = nil
             work = nil
@@ -269,6 +264,12 @@ final class BackupModel: ObservableObject, Identifiable {
                 then(bytes)
             }
         }
+    }
+
+    /// What a backup did with every file. Nil when that can't be read.
+    func changes(in run: RunInfo) async -> ChangeList? {
+        let config = config, home = home
+        return await Task.detached(priority: .userInitiated) { try? Repository(config, home: home).changes(in: run) }.value
     }
 
     private var sizes: (generation: Int, moment: Moment, bytes: [Int64: Int64])?

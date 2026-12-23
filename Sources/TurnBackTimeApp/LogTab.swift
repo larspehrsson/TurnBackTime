@@ -15,7 +15,7 @@ struct LogTab: View {
                     ForEach(LogDay.days(backup.activity)) { day in
                         Section {
                             ForEach(day.entries) { entry in
-                                LogRow(entry: entry, isOpen: Binding(get: { open.contains(entry.id) }, set: { if $0 { open.insert(entry.id) } else { open.remove(entry.id) } }))
+                                LogRow(backup: backup, entry: entry, isOpen: Binding(get: { open.contains(entry.id) }, set: { if $0 { open.insert(entry.id) } else { open.remove(entry.id) } }))
                                 Divider().padding(.leading, 18)
                             }
                         } header: {
@@ -84,6 +84,7 @@ struct LogDay: Identifiable {
 }
 
 private struct LogRow: View {
+    var backup: BackupModel
     var entry: LogEntry
     @Binding var isOpen: Bool
 
@@ -106,13 +107,15 @@ private struct LogRow: View {
             }
             .buttonStyle(.plain)
             .accessibilityValue(isOpen ? "Open" : "Closed")
-            if isOpen { LogDetails(entry: entry).padding(EdgeInsets(top: 2, leading: 60, bottom: 14, trailing: 18)) }
+            if isOpen { LogDetails(backup: backup, entry: entry).padding(EdgeInsets(top: 2, leading: 60, bottom: 14, trailing: 18)) }
         }
     }
 }
 
 private struct LogDetails: View {
+    var backup: BackupModel
     var entry: LogEntry
+    @State private var showsFiles = false
 
     var body: some View {
         let a = entry.activity
@@ -126,6 +129,10 @@ private struct LogDetails: View {
                     row("Files in total", "\(r.totalFiles.formatted()) (\(Format.size(r.totalBytes)))", "Speed", Format.speed(r.bytesRead, entry.duration))
                 }
                 .help("“Compressed to” is what this backup added to the drive. What was there already isn't stored again.")
+            }
+            if let r = a.run, r.newFiles + r.changedFiles + r.removedFiles > 0 {
+                Button(showsFiles ? "Hide Files" : "Show Files") { showsFiles.toggle() }.buttonStyle(.link)
+                if showsFiles { ChangesView(backup: backup, run: r).frame(height: 260).border(.separator) }
             }
             if a.offline == true { Text("The drive wasn't there. What is new is kept on this Mac, and copied when the drive is back.") }
             if let n = a.waitingFiles { Text("\(Format.count(n, "file")) didn't fit on this Mac and \(n == 1 ? "waits" : "wait") for the drive.") }

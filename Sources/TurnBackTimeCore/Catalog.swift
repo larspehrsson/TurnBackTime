@@ -173,7 +173,12 @@ final class Catalog {
             SELECT v.node, v.link FROM versions v JOIN runs r ON r.id=v.created_run
             WHERE v.ended_run IS NULL AND v.kind=\(FileKind.symlink.rawValue) AND r.computer=?
             """, [.int(computer.id)]) { ($0.int(0), $0.text(1)) }
-        var folders: [Int64: String] = [computer.root: ""]
+        return Array(zip(try paths(of: rows.map(\.0), root: computer.root), rows.map(\.1)))
+    }
+
+    /// Where files and folders are, on the computer with this root.
+    func paths(of nodes: [Int64], root: Int64) throws -> [String] {
+        var folders: [Int64: String] = [root: ""]
         func path(_ node: Int64) throws -> String {
             if let known = folders[node] { return known }
             guard let (parent, name) = try db.query("SELECT parent, name FROM nodes WHERE id=?", [.int(node)], { ($0.int(0), $0.text(1)) }).first else {
@@ -183,7 +188,7 @@ final class Catalog {
             folders[node] = result
             return result
         }
-        return try rows.map { (try path($0.0), $0.1) }
+        return try nodes.map(path)
     }
 
     func addNode(parent: Int64, name: String) throws -> Int64 {

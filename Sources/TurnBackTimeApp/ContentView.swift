@@ -115,6 +115,7 @@ struct BackupView: View {
 
     @ObservedObject var backup: BackupModel
     @AppStorage("tab") private var tab = Tab.backup
+    @AppStorage("details") private var details = false
     @State private var asking = false
 
     var body: some View {
@@ -128,8 +129,12 @@ struct BackupView: View {
             }
             // Takes all the room, also when there is little to show, so the bar stays at the bottom.
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if details {
+                Divider()
+                DetailsPanel(backup: backup).frame(height: 230)
+            }
             Divider()
-            BottomBar(backup: backup)
+            BottomBar(backup: backup, details: $details)
         }
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -157,8 +162,9 @@ struct FittingText: View {
 }
 
 /// What is happening now, and the button to start or stop.
-private struct BottomBar: View {
+struct BottomBar: View {
     @ObservedObject var backup: BackupModel
+    @Binding var details: Bool
 
     var body: some View {
         HStack(spacing: 12) {
@@ -174,6 +180,7 @@ private struct BottomBar: View {
                 Text("Not backed up yet").foregroundStyle(.secondary)
             }
             Spacer()
+            Button(details ? "Hide Details" : "Show Details") { details.toggle() }.buttonStyle(.link).fixedSize()
             Group {
                 if case .backup = backup.work {
                     Button(backup.stopping ? "Stopping…" : "Stop") { backup.stopBackup() }.disabled(backup.stopping)

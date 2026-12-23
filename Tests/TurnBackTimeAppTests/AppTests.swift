@@ -900,6 +900,12 @@ final class AppTests: XCTestCase {
         }
         log.refresh()
         let lines = LogDay.days(log.activity).flatMap(\.entries)
+        let bar = UserDefaults.standard.object(forKey: "details")
+        defer { UserDefaults.standard.set(bar, forKey: "details") }
+        UserDefaults.standard.set(true, forKey: "details")
+        UserDefaults.standard.set("Backup", forKey: "tab")
+        try draw("details", BackupView(backup: model).frame(width: 640, height: 560))
+        UserDefaults.standard.set(false, forKey: "details")
         try draw("log", LogTab(backup: log).frame(width: 800, height: 460))
         try draw("log-open", LogTab(backup: log, open: [lines[0].id, lines[3].id, lines[4].id]).frame(width: 640, height: 640))
         try draw("versions", VersionsSheet(backup: model, path: source + "/folder/file.txt"))
