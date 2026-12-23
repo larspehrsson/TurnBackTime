@@ -150,6 +150,43 @@ extension Repository {
         return try catalog.db.query("\(Self.browseColumns)\(join) AND n.parent=?\(values.count + 1)", values + [.int(node)]) { Self.item($0, moment) }
     }
 
+    /// How much is in every folder, by its node: what recovering that folder brings back. So deleted
+    /// files don't count, except in a deleted folder, which has what was in it when it was deleted.
+    /// A folder without files isn't in here. All at once, because the ones at the top need nearly
+    /// everything anyway.
+    public func folderSizes(at moment: Moment) throws -> [Int64: Int64] {
+        struct Folder { var parent: Int64, ended: Int64?, bytes: Int64 = 0 }
+        var folders: [Int64: Folder] = [:]
+        for (id, parent, ended) in try catalog.db.query("""
+            SELECT n.id, n.parent, (SELECT ended_run FROM versions WHERE node=n.id ORDER BY id DESC LIMIT 1)
+            FROM nodes n WHERE n.id IN (SELECT parent FROM nodes)
+            """, [], { ($0.int(0), $0.int(1), $0.optionalInt(2)) }) { folders[id] = Folder(parent: parent, ended: ended) }
+
+        let files: [(parent: Int64, ended: Int64?, bytes: Int64)]
+        switch moment {
+        case .everything:
+            files = try catalog.db.query("""
+                SELECT n.parent, v.ended_run, sum(v.size) FROM nodes n JOIN versions v ON v.id=(SELECT max(id) FROM versions WHERE node=n.id)
+                WHERE v.kind=1 GROUP BY n.parent, v.ended_run
+                """) { ($0.int(0), $0.optionalInt(1), $0.int(2)) }
+        case .run(let id):
+            files = try catalog.db.query("""
+                SELECT n.parent, NULL, sum(v.size) FROM versions v JOIN nodes n ON n.id=v.node
+                WHERE v.kind=1 AND v.created_run<=?1 AND (v.ended_run IS NULL OR v.ended_run>?1) GROUP BY n.parent
+                """, [.int(id)]) { ($0.int(0), nil, $0.int(2)) }
+        }
+        for file in files {
+            var id = file.parent
+            // A deleted file counts as far up as the folders that were deleted together with it.
+            while let folder = folders[id], file.ended == nil || folder.ended == file.ended {
+                folders[id]!.bytes += file.bytes
+                if folder.parent == id { break }
+                id = folder.parent
+            }
+        }
+        return folders.compactMapValues { $0.bytes > 0 ? $0.bytes : nil }
+    }
+
     /// Files and folders with this text in their name.
     public func search(_ text: String, at moment: Moment, limit: Int = 500) throws -> [(item: BrowseItem, path: String)] {
         let (join, values) = Self.join(moment)

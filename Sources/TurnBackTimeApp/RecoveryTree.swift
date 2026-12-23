@@ -6,11 +6,14 @@ final class RecoveryNode: NSObject, Identifiable {
     let item: BrowseItem
     let path: String
     var children: [RecoveryNode]?
+    /// For a folder everything in it, and nil until that is known.
+    var size: Int64?
     var id: String { path }
 
-    init(item: BrowseItem, path: String) {
+    init(item: BrowseItem, path: String, size: Int64? = nil) {
         self.item = item
         self.path = path
+        self.size = item.isFolder ? size : item.size
     }
 
     func request(_ moment: Moment) -> BackupModel.Request {
@@ -92,6 +95,9 @@ struct RecoveryTree: NSViewRepresentable {
         weak var tree: NSOutlineView?
         private var top: [RecoveryNode] = []
         private var opened: Set<String>?
+        private var sizes: [Int64: Int64]?
+        /// What the sizes are of, or will be when they are there.
+        private var measured: (moment: Moment, generation: Int)?
 
         init(_ parent: RecoveryTree) { self.parent = parent }
 
@@ -99,9 +105,10 @@ struct RecoveryTree: NSViewRepresentable {
 
         func reload() {
             guard let tree else { return }
+            measure()
             if !parent.search.isEmpty {
                 let hits = (try? parent.backup.browsed.search(parent.search, at: parent.moment)) ?? []
-                top = sort(hits.map { RecoveryNode(item: $0.item, path: $0.path) })
+                top = sort(hits.map { node($0.item, $0.path) })
                 tree.reloadData()
             } else {
                 top = load(nil, "/")
@@ -119,6 +126,42 @@ struct RecoveryTree: NSViewRepresentable {
                 reopen(top)
             }
             selectionChanged()
+        }
+
+        private func node(_ item: BrowseItem, _ path: String) -> RecoveryNode {
+            RecoveryNode(item: item, path: path, size: sizes.map { $0[item.node] ?? 0 })
+        }
+
+        /// Looks up how much is in the folders, and shows it as soon as that is known.
+        private func measure() {
+            let moment = parent.moment, generation = parent.backup.generation
+            if let measured, measured == (moment, generation) { return }
+            if measured?.moment != moment { sizes = nil }  // after a backup, the old ones are close
+            measured = (moment, generation)
+            var isNow = true
+            parent.backup.folderSizes(at: moment) { [weak self] sizes in
+                guard let self, let measured = self.measured, measured == (moment, generation) else { return }
+                self.sizes = sizes
+                if !isNow { self.showSizes() }
+            }
+            isNow = false
+        }
+
+        private func showSizes() {
+            guard let tree else { return }
+            let selected = tree.selectedRowIndexes.compactMap { tree.item(atRow: $0) }
+            let isSorted = tree.sortDescriptors.first?.key == "size"
+            func update(_ nodes: [RecoveryNode]) -> [RecoveryNode] {
+                for n in nodes {
+                    if n.item.isFolder { n.size = sizes?[n.item.node] ?? 0 }
+                    n.children = n.children.map(update)
+                }
+                return isSorted ? sort(nodes) : nodes
+            }
+            top = update(top)
+            // The same folders, so what is open stays open.
+            tree.reloadData()
+            tree.selectRowIndexes(IndexSet(selected.map { tree.row(forItem: $0) }.filter { $0 >= 0 }), byExtendingSelection: false)
         }
 
         /// Opens the folders that lead to these, and selects them.
@@ -152,7 +195,7 @@ struct RecoveryTree: NSViewRepresentable {
 
         private func load(_ node: Int64?, _ path: String) -> [RecoveryNode] {
             let items = (try? parent.backup.browsed.children(of: node, at: parent.moment)) ?? []
-            return sort(items.map { RecoveryNode(item: $0, path: (path as NSString).appendingPathComponent($0.name)) })
+            return sort(items.map { self.node($0, (path as NSString).appendingPathComponent($0.name)) })
         }
 
         private func children(_ item: Any?) -> [RecoveryNode] {
@@ -172,7 +215,7 @@ struct RecoveryTree: NSViewRepresentable {
                 let r: ComparisonResult
                 switch order?.key {
                 case "modified": r = compare(a.item.modified ?? .distantPast, b.item.modified ?? .distantPast)
-                case "size": r = compare(a.item.size, b.item.size)
+                case "size": r = compare(a.size ?? 0, b.size ?? 0)
                 case "versions": r = compare(a.item.versions, b.item.versions)
                 case "kind": r = Self.kind(a.item).localizedStandardCompare(Self.kind(b.item))
                 default: r = byName(a, b)
@@ -213,13 +256,17 @@ struct RecoveryTree: NSViewRepresentable {
                 cell.imageView?.image = Self.icon(i)
                 cell.imageView?.alphaValue = i.isDeleted ? 0.5 : 1
             case "modified": text = i.modified.map(Format.date) ?? "–"
-            case "size": text = i.isFolder ? "–" : Format.size(i.size)
+            case "size": text = node.size.map(Format.size) ?? "–"
             case "versions": text = i.isFolder ? "–" : i.versions.formatted()
             default: text = Self.kind(i)
             }
             cell.textField?.stringValue = text
             cell.textField?.textColor = i.isDeleted || column.identifier.rawValue != "name" ? .secondaryLabelColor : .labelColor
-            cell.toolTip = column.identifier.rawValue == "name" ? node.path : nil
+            switch column.identifier.rawValue {
+            case "name": cell.toolTip = node.path
+            case "size" where i.isFolder && !i.isDeleted && parent.moment == .everything: cell.toolTip = "Everything in this folder, without deleted files"
+            default: cell.toolTip = nil
+            }
             return cell
         }
 

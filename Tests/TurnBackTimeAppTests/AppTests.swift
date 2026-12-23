@@ -112,6 +112,38 @@ final class AppTests: XCTestCase {
         XCTAssertEqual((0..<found.numberOfRows).compactMap { (found.item(atRow: $0) as? RecoveryNode)?.path }, [source + "/folder/gone.txt"])
     }
 
+    @MainActor func testFolderSizes() throws {
+        let model = try makeBackup()
+        try FileManager.default.createDirectory(atPath: source + "/big", withIntermediateDirectories: true)
+        try write("big/file", String(repeating: "x", count: 1000))
+        model.backUp()
+        wait("backup") { !model.isBusy }
+        let (outline, c) = tree(model)
+        XCTAssertNil(node(outline, "big")?.size, "not waited for")
+        let selected = outline.row(forItem: node(outline, "big"))
+        outline.selectRowIndexes([selected], byExtendingSelection: false)
+        let rows = outline.numberOfRows
+        wait("sizes") { self.node(outline, "big")?.size == 1000 }
+        XCTAssertEqual(node(outline, "folder")?.size, 9, "without the deleted file")
+        XCTAssertEqual(node(outline, "source")?.size, 1009)
+        XCTAssertEqual(outline.numberOfRows, rows, "what was open stays open")
+        XCTAssertEqual(outline.selectedRow, selected)
+        // The next time they are there at once.
+        XCTAssertEqual(node(tree(model).0, "big")?.size, 1000)
+        XCTAssertEqual(tree(model, search: "big").0.numberOfRows, 1)
+        // The biggest first, when they come after the sorting.
+        let order = { (0..<outline.numberOfRows).compactMap { (outline.item(atRow: $0) as? RecoveryNode)?.item.name }.filter { ["big", "folder"].contains($0) } }
+        outline.sortDescriptors = [NSSortDescriptor(key: "size", ascending: true)]
+        _ = node(outline, "big")
+        XCTAssertEqual(order(), ["folder", "big"])
+        try write("folder/file.txt", String(repeating: "y", count: 5000))
+        model.backUp()
+        wait("backup") { !model.isBusy }
+        c.reload()
+        wait("new sizes") { self.node(outline, "folder")?.size == 5000 }
+        XCTAssertEqual(order(), ["big", "folder"])
+    }
+
     @MainActor func testFinderServices() throws {
         // The user that builds the releases never logs in, and has no pasteboard to hand over files with.
         var session = SecuritySessionId(), attributes = SessionAttributeBits()

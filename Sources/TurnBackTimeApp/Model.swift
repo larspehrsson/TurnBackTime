@@ -254,6 +254,25 @@ final class BackupModel: ObservableObject, Identifiable {
 
     private var isLooking = false
 
+    /// How much is in every folder, see `Repository.folderSizes`. Worked out in the background, and
+    /// kept until something changes, so that coming back to the Recovery tab doesn't take it again.
+    func folderSizes(at moment: Moment, then: @escaping ([Int64: Int64]) -> Void) {
+        if let sizes, sizes.generation == generation, sizes.moment == moment { return then(sizes.bytes) }
+        let config = config, home = home, viewing = viewing, generation = generation
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let repo = try? Repository(config, home: home) else { return }
+            repo.viewing = viewing
+            guard let bytes = try? repo.folderSizes(at: moment) else { return }
+            DispatchQueue.main.async {
+                guard generation == self.generation else { return }  // somebody asks again for the new one
+                self.sizes = (generation, moment, bytes)
+                then(bytes)
+            }
+        }
+    }
+
+    private var sizes: (generation: Int, moment: Moment, bytes: [Int64: Int64])?
+
     func refresh() {
         stamp = home.activityStamp(name)
         activity = (try? repo.activity()) ?? []

@@ -30,6 +30,57 @@ final class BrowseTests: XCTestCase {
         XCTAssertThrowsError(try s.restore("dir/c%", .run(1)))
     }
 
+    /// The size of a folder is what recovering it brings back.
+    func testFolderSizes() throws {
+        let s = try Sandbox()
+        try s.write("dir/a", "123")
+        try s.write("dir/sub/b", "12345")
+        try s.write("dir/sub/deep/c", "1234567")
+        try s.write("dir/sub/old", "12345678901")
+        try s.write("dir/empty/x", "")
+        try s.write("other", "1")
+        _ = try s.create()
+        try s.backup()
+        try s.delete("dir/sub/old")
+        try s.backup()
+        try s.write("dir/a", "longer than before")
+        try s.backup()
+        try s.delete("dir/sub")
+        try s.backup()
+        let repo = try s.open()
+        func check(_ path: String, _ moment: Moment, _ expected: Int64?, line: UInt = #line) throws {
+            let full = path.isEmpty ? s.source : s.source + "/" + path
+            XCTAssertEqual(try repo.folderSizes(at: moment)[try repo.find(full).node], expected, line: line)
+            guard let expected else { return }
+            var selection = Restore.Selection.latest
+            if case .run(let id) = moment { selection = .run(id) }
+            let to = s.root + "/restored-\(UUID())"
+            XCTAssertEqual(try Restore.run(s.open(), path: full, selection: selection, to: to).bytes, expected, "restored", line: line)
+        }
+        try check("dir", .run(1), 26)
+        try check("dir/sub", .run(1), 23)
+        try check("", .run(1), 27)
+        try check("dir/sub", .run(2), 12)
+        try check("dir", .run(3), 30)
+        try check("dir/sub/deep", .run(3), 7)
+        try check("dir/sub", .run(4), nil)
+        // Deleted files don't count, unless the folder was deleted too. Then it is what it had at the end.
+        try check("dir", .everything, 18)
+        try check("", .everything, 19)
+        try check("dir/sub", .everything, 12)
+        try check("dir/sub/deep", .everything, 7)
+        try check("dir/empty", .everything, nil)
+        // All the way up, where nothing itself is backed up.
+        let top = try repo.children(of: nil, at: .everything)
+        XCTAssertEqual(top.map { try? repo.folderSizes(at: .everything)[$0.node] }, [19])
+        // It is back.
+        try s.write("dir/sub/new", "1234")
+        try s.backup()
+        try check("dir/sub", .everything, 4)
+        try check("dir/sub/deep", .everything, 7)
+        try check("", .everything, 23)
+    }
+
     func testActivityAndStopping() throws {
         let s = try Sandbox()
         for i in 0..<40 { try s.write("d\(i)/f", random(3_000_000)) }
