@@ -354,6 +354,6 @@ extension Repository {
         if failAfterMerging { throw BackupError("Simulated crash") }
         old.db.close()
         try removeWaiting()
-        if lost > 0 { warnings.append("\(lost) versions that were made without the drive couldn't be added to the backup, because part of their data is gone") }
+        if lost > 0 { warnings.append("\(lost.formatted()) \(lost == 1 ? "version that was" : "versions that were") made without the drive couldn't be added to the backup, because part of the data is gone") }
     }
 }

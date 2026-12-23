@@ -352,9 +352,16 @@ struct RecoveryTree: NSViewRepresentable {
                 item.isEnabled = enabled
                 menu.addItem(item)
             }
+            // What still exists would only be backed up again.
+            func addPurge() {
+                guard node.item.isDeleted, backup.viewing == nil else { return }
+                menu.addItem(.separator())
+                add("Delete from Backup…", to: menu) { backup.purge(node.path, isFolder: node.item.isFolder) }
+            }
             guard !node.item.isFolder else {
                 if backup.viewing == nil { add("Recover Folder", to: menu) { backup.restore([node.request(moment)], elsewhere: false) } }
                 add("Recover Folder To…", to: menu) { backup.restore([node.request(moment)], elsewhere: true) }
+                addPurge()
                 return
             }
             let versions = (try? backup.browsed.versions(of: node.path)) ?? []
@@ -375,6 +382,7 @@ struct RecoveryTree: NSViewRepresentable {
             }
             menu.addItem(.separator())
             add("Show All Versions…", to: menu, enabled: true) { self.parent.showVersions(node) }
+            addPurge()
         }
     }
 }

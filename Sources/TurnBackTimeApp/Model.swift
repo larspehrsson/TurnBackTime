@@ -504,6 +504,36 @@ final class BackupModel: ObservableObject, Identifiable {
         }
     }
 
+    /// Deletes a file or folder that is no longer on this Mac from the backup too, after a yes.
+    func purge(_ path: String, isFolder: Bool) {
+        let title = "It couldn't be deleted from the backup", name = (path as NSString).lastPathComponent
+        perform(.cleanup, title, { try $0.cleanup(dryRun: true, purging: path) }) { plan in
+            let alert = NSAlert()
+            alert.messageText = "Delete “\(name)” from the backup?"
+            alert.informativeText = Self.explain(purge: plan, isFolder: isFolder)
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Delete").hasDestructiveAction = true
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+            self.perform(.cleanup, title, { try $0.cleanup(purging: path) }) { r in
+                let freed = max(0, r.bytesBefore - r.bytesAfter)
+                self.message = Message(title: r.problems.isEmpty ? "“\(name)” is deleted from the backup" : "“\(name)” is deleted from the backup, but with problems",
+                                       text: ((freed > 0 ? ["\(Format.size(freed)) freed."] : []) + r.problems).joined(separator: "\n"))
+            }
+        }
+    }
+
+    static func explain(purge plan: CleanupReport, isFolder: Bool) -> String {
+        let versions = Format.count(Int(plan.expiredVersions), "version")
+        let what = !isFolder ? plan.expiredVersions == 1 ? "Its only version can't" : "None of its \(versions) can"
+            : plan.purgedFiles == 0 ? "This empty folder can't"
+            : "\(plan.purgedFiles == 1 ? "The only file" : "All \(Format.count(Int(plan.purgedFiles), "file"))") in it, with \(versions), can't"
+        let freed = max(0, plan.bytesBefore - plan.bytesAfter)
+        let space = freed > 0 ? "This frees about \(Format.size(freed))."
+            : plan.purgedBytes > 0 ? "It uses \(Format.size(plan.purgedBytes)). That space is freed by a later cleanup, when enough around it is unused too."
+            : "This doesn't free any space, because other files in the backup have the same contents."
+        return "\(what) be restored any more. This can't be undone.\n\n\(space)"
+    }
+
     func remove(deletingData: Bool, then: @escaping ([String]) -> Void) {
         perform(.delete, deletingData ? "The backup couldn't be deleted" : "The backup couldn't be removed", { repo in
             if deletingData, try !repo.others().isEmpty { return try repo.leave() }

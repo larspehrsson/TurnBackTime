@@ -347,8 +347,6 @@ final class SafetyTests: XCTestCase {
         try s.assertRestores()
     }
 
-    /// Random changes, failures, cleanups and new Macs. Every version must always hold
-    /// exactly what the file held when it was backed up.
     /// The first backup stopped before anything was finished, and then the Mac is replaced. That
     /// isn't an empty backup: it could also be a damaged one, so what is there must stay.
     func testNothingFinishedYet() throws {
@@ -367,6 +365,8 @@ final class SafetyTests: XCTestCase {
         XCTAssertFalse(Disk.exists(s.home.configPath("Test")))
     }
 
+    /// Random changes, failures, cleanups and new Macs. Every version must always hold
+    /// exactly what the file held when it was backed up.
     func testRandomHistory() throws {
         rounds(6) { round in
             let s = try Sandbox()
@@ -410,6 +410,15 @@ final class SafetyTests: XCTestCase {
                     var stored = Data()
                     for c in v.chunks { stored += try repo.reader.record(at: repo.catalog.object(c).location, expecting: .object).content }
                     if let expected = contents[v.id] { XCTAssertEqual(stored, expected, "\(label) version \(v.id)") }
+                }
+                if step % 5 == 4, let gone = ["", "/d", "/d/e"].flatMap({ f in ((try? s.open().list(s.source + f)) ?? []).filter(\.isDeleted).map { s.source + f + "/" + $0.name } }).randomElement() {
+                    let purged = try s.open().cleanup(purging: gone, minimumWaste: Bool.random() ? 0 : 1 << 20)
+                    XCTAssertEqual(purged.problems, [], label)
+                    XCTAssertThrowsError(try s.open().find(gone), label)
+                    // The numbers of deleted versions can be used again.
+                    let left = Set(try s.open().catalog.db.query("SELECT id FROM versions") { $0.int(0) })
+                    contents = contents.filter { left.contains($0.key) }
+                    try s.assertRestores(label)
                 }
                 if step % 8 == 7 {
                     try s.assertRestores(label)

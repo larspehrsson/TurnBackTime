@@ -108,6 +108,14 @@ final class AppTests: XCTestCase {
 
         let now = tree(model, moment: .run(4)).0
         XCTAssertNil(node(now, "gone.txt"))
+        // What is still on this Mac would only be backed up again.
+        c.fill(menu, for: gone)
+        XCTAssertEqual(menu.items.last?.title, "Delete from Backup…")
+        c.fill(menu, for: try XCTUnwrap(node(outline, "file.txt")))
+        XCTAssertEqual(menu.items.last?.title, "Show All Versions…")
+        let (then, d) = tree(model, moment: .run(1))
+        d.fill(menu, for: try XCTUnwrap(node(then, "gone.txt")))
+        XCTAssertEqual(menu.items.last?.title, "Show All Versions…", "in an earlier backup it isn't deleted")
         let (found, _) = tree(model, search: "gone")
         XCTAssertEqual((0..<found.numberOfRows).compactMap { (found.item(atRow: $0) as? RecoveryNode)?.path }, [source + "/folder/gone.txt"])
     }
@@ -320,6 +328,30 @@ final class AppTests: XCTestCase {
         RunLoop.main.run(until: Date() + 0.5)
         XCTAssertNoThrow(try row("0 7.txt"))
         XCTAssertEqual(place(), before)
+    }
+
+    @MainActor func testPurge() throws {
+        let model = try makeBackup()
+        try FileManager.default.removeItem(atPath: source + "/folder")
+        model.backUp()
+        wait("backup") { !model.isBusy }
+        let (outline, c) = tree(model), folder = try XCTUnwrap(node(outline, "folder")), menu = NSMenu()
+        XCTAssertTrue(folder.item.isDeleted)
+        c.fill(menu, for: folder)
+        XCTAssertEqual(menu.items.map(\.title), ["Recover Folder", "Recover Folder To…", "", "Delete from Backup…"])
+        XCTAssertEqual(BackupModel.explain(purge: try model.repo.cleanup(dryRun: true, purging: folder.path), isFolder: true).components(separatedBy: "\n")[0],
+                       "All 2 files in it, with 5 versions, can't be restored any more. This can't be undone.")
+
+        var plan = CleanupReport()
+        (plan.purgedFiles, plan.expiredVersions) = (1, 1)
+        XCTAssertEqual(BackupModel.explain(purge: plan, isFolder: false),
+                       "Its only version can't be restored any more. This can't be undone.\n\nThis doesn't free any space, because other files in the backup have the same contents.")
+        (plan.expiredVersions, plan.purgedBytes) = (3, 5_000_000)
+        XCTAssertEqual(BackupModel.explain(purge: plan, isFolder: false),
+                       "None of its 3 versions can be restored any more. This can't be undone.\n\nIt uses 5 MB. That space is freed by a later cleanup, when enough around it is unused too.")
+        (plan.bytesBefore, plan.bytesAfter) = (9_000_000_000, 6_000_000_000)
+        XCTAssertEqual(BackupModel.explain(purge: plan, isFolder: true),
+                       "The only file in it, with 3 versions, can't be restored any more. This can't be undone.\n\nThis frees about 3 GB.")
     }
 
     @MainActor func testNumberField() throws {

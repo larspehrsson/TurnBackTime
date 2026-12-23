@@ -10,6 +10,9 @@ public struct VerifyReport {
 
 public struct CleanupReport {
     public var expiredVersions: Int64 = 0
+    /// How many files a purge deletes, and how many bytes in the backup only they used.
+    public var purgedFiles: Int64 = 0
+    public var purgedBytes: Int64 = 0
     public var rewrittenFiles = 0
     public var bytesBefore: Int64 = 0
     public var bytesAfter: Int64 = 0
@@ -81,18 +84,23 @@ extension Repository {
 
     /// Forgets versions that no longer need to be kept, by the settings of the computer they are
     /// from, then rewrites data files that are mostly unused. `minimumWaste` avoids rewriting
-    /// files to gain next to nothing. `removing` deletes everything of one computer.
-    public func cleanup(dryRun: Bool = false, removing: Computer? = nil, minimumWaste: Int64 = 16 << 20, now: Date = Date(),
+    /// files to gain next to nothing. `removing` deletes everything of one computer. `purging`
+    /// deletes one file or folder of this Mac that is already deleted, and no other versions.
+    public func cleanup(dryRun: Bool = false, removing: Computer? = nil, purging: String? = nil, minimumWaste: Int64 = 16 << 20, now: Date = Date(),
                         log: (String) -> Void = { _ in }) throws -> CleanupReport {
         var report = CleanupReport()
         defer { endWriting() }
         if dryRun { try openShare(); me = try currentPlace() ?? me; try catalog.db.script("BEGIN IMMEDIATE") } else { try beginWriting(log: log) }
         defer { if dryRun { try? catalog.db.script("ROLLBACK") } }
 
-        let all = try catalog.computers()
-        for computer in all.isEmpty ? [me] : all where computer.id != removing?.id { try expire(computer, now: now, &report) }
+        if let purging { try purge(purging, &report) } else {
+            let all = try catalog.computers()
+            for computer in all.isEmpty ? [me] : all where computer.id != removing?.id { try expire(computer, now: now, &report) }
+        }
         if let removing { try remove(removing, &report) }
+        let stored = try purging == nil ? 0 : catalog.db.number("SELECT sum(stored) FROM objects") ?? 0
         try forgetUnused()
+        if purging != nil { report.purgedBytes = try stored - (catalog.db.number("SELECT sum(stored) FROM objects") ?? 0) }
         let files = try dataFiles()
         report.bytesBefore = files.values.reduce(0, +)
         report.bytesAfter = report.bytesBefore
@@ -107,7 +115,7 @@ extension Repository {
             report.bytesAfter -= wasteful.reduce(0) { $0 + files[$1]! - (live[$1] ?? 0) }
             return report
         }
-        guard removing != nil || report.expiredVersions > 0 || !wasteful.isEmpty else { return report }
+        guard removing != nil || purging != nil || report.expiredVersions > 0 || !wasteful.isEmpty else { return report }
 
         // New data must never go into a file that is about to be deleted.
         if !wasteful.isEmpty { try writer!.startNewFile() }
@@ -145,6 +153,19 @@ extension Repository {
             WITH RECURSIVE tree(id) AS (SELECT id FROM nodes WHERE parent=?1 UNION ALL SELECT n.id FROM nodes n JOIN tree t ON n.parent=t.id)
             DELETE FROM nodes WHERE id IN tree
             """, [.int(computer.root)])
+    }
+
+    /// Only what is deleted: anything else would be back with the next backup.
+    private func purge(_ path: String, _ report: inout CleanupReport) throws {
+        guard viewing == nil || viewing == me.id else { throw BackupError("Only files of this Mac can be deleted from the backup here") }
+        let node = try find(path).node, db = catalog.db
+        let tree = "WITH RECURSIVE tree(id) AS (SELECT ?1 UNION ALL SELECT n.id FROM nodes n JOIN tree t ON n.parent=t.id)"
+        guard node != me.root, try db.number("\(tree) SELECT count(*) FROM versions WHERE node IN tree AND ended_run IS NULL", [.int(node)]) == 0 else {
+            throw BackupError("\(path) isn't deleted, or not everything in it. Only what is no longer on this Mac can be deleted from the backup")
+        }
+        report.purgedFiles = try db.number("\(tree) SELECT count(DISTINCT node) FROM versions WHERE node IN tree AND kind<>2", [.int(node)]) ?? 0
+        report.expiredVersions = try db.number("\(tree) SELECT count(*) FROM versions WHERE node IN tree AND kind<>2", [.int(node)]) ?? 0
+        try db.run("\(tree) DELETE FROM versions WHERE node IN tree", [.int(node)])
     }
 
     private func expire(_ computer: Computer, now: Date, _ report: inout CleanupReport) throws {

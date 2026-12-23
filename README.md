@@ -86,21 +86,22 @@ Connect the network drive in Finder first. After `turnback login`, or with a log
 connects to it by itself from then on. Give the app, or your terminal, **Full Disk Access**
 (System Settings > Privacy & Security), or macOS hides some folders from the backup.
 
-| Command | What it does |
-|---|---|
-| `backup` | Back up everything that changed. `--dry-run` only shows what would happen |
-| `list <folder>` | Show a folder in the backup, including deleted files |
-| `versions <file>` | Show every version of a file |
-| `restore <path>` | Restore to where it was, or with `--to <folder>` somewhere else |
-| `verify` | Read the backup and check it. `--sample 5` checks a random 5% |
-| `cleanup` | Delete versions that are too old and free their space. `--dry-run` works here too |
-| `status` | Show backups and when they last ran |
+| Command            | What it does                                                                                                                                                                               |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `backup`           | Back up everything that changed. `--dry-run` only shows what would happen                                                                                                                  |
+| `list <folder>`    | Show a folder in the backup, including deleted files                                                                                                                                       |
+| `versions <file>`  | Show every version of a file                                                                                                                                                               |
+| `restore <path>`   | Restore to where it was, or with `--to <folder>` somewhere else                                                                                                                            |
+| `verify`           | Read the backup and check it. `--sample 5` checks a random 5%                                                                                                                              |
+| `cleanup`          | Delete versions that are too old and free their space. `--dry-run` works here too                                                                                                          |
+| `purge <path>`     | Delete a file or folder that is no longer on this Mac from the backup too, with every version of it                                                                                        |
+| `status`           | Show backups and when they last ran                                                                                                                                                        |
 | `connect <folder>` | Use an existing backup on this Mac: `--add --source <folder>` as one more computer, `--replace <name>` in place of one. When it is damaged, `--salvage` goes on without what can't be read |
-| `password` | Change the password of the backup |
-| `login` | Save the user name and password of the network drive |
-| `rebuild` | Load this Mac's catalog again from the share |
-| `unlock` | Remove a lock another Mac left behind. Only needed at once; after 15 minutes it no longer counts |
-| `delete <name>` | Delete a backup with every version in it, or only this Mac's files if others use it too (`--all-computers` deletes theirs as well). `--keep-data` only makes this Mac forget it |
+| `password`         | Change the password of the backup                                                                                                                                                          |
+| `login`            | Save the user name and password of the network drive                                                                                                                                       |
+| `rebuild`          | Load this Mac's catalog again from the share                                                                                                                                               |
+| `unlock`           | Remove a lock another Mac left behind. Only needed at once; after 15 minutes it no longer counts                                                                                           |
+| `delete <name>`    | Delete a backup with every version in it, or only this Mac's files if others use it too (`--all-computers` deletes theirs as well). `--keep-data` only makes this Mac forget it            |
 
 Restoring an older state: `restore <file> --version 123`, or `restore <folder> --at "2026-12-23 14:30"`.
 Existing files are left alone unless you add `--overwrite`. `list`, `versions` and `restore` show the files of another
@@ -127,7 +128,8 @@ computer in the same backup with `--computer <name>`.
   ones **and** it was replaced more than `keepDays` days ago.
 - `keepDeletedDays`: how long deleted files are kept. 0 is forever.
 
-Nothing is ever deleted from the backup except by `cleanup` and `delete`, which only run when you run them.
+Nothing is ever deleted from the backup except by `cleanup`, `purge` and `delete`, which only run when you run them. In the
+app, `purge` is **Delete from Backup…**, when you right-click something deleted in the Recovery tab.
 
 ## Good to know
 
@@ -137,7 +139,7 @@ Nothing is ever deleted from the backup except by `cleanup` and `delete`, which 
   stored pieces are. They can also delete it: encryption protects against reading, not against removal.
 - The catalog on this Mac isn't encrypted by TurnBackTime. FileVault takes care of that.
 - Network drives with a recycle bin keep empty leftovers of deleted data files at most.
-- A new version means new *contents*. If only dates, permissions or tags change, the current version is updated.
+- A new version means new _contents_. If only dates, permissions or tags change, the current version is updated.
 - Something that can't be read, or a source that isn't connected, is never treated as deleted.
 - Files that are only in iCloud are skipped, and counted in the output.
 - Files are read while in use. A database or virtual machine that is running may be saved mid-change;
@@ -171,16 +173,16 @@ GitHub tests every push and pull request (`.github/workflows/build.yml`), and bu
 Everything but pull requests is built on Lars's Mac, by a GitHub Actions runner in `/Users/ghrunner/actions-runner-turnbacktime`, because
 GitHub's own Macs can keep a build waiting for hours. It runs as `ghrunner`, a hidden user that never logs in and can't read anyone's
 files. While that Mac is off or asleep, builds wait. Pull requests are built on GitHub's machines, and none runs without approval
-(Settings > Actions > General > *Require approval for all external contributors*). **Keep it that way**: a pull request can change where
+(Settings > Actions > General > _Require approval for all external contributors_). **Keep it that way**: a pull request can change where
 it is built. To build everything on GitHub's machines again, set `runs-on: xcode-27` in the workflow.
 
 If a test fails, or Apple doesn't notarize the app, nothing is published. The same if one of these secrets is missing:
 
-| Secret | What it is |
-|---|---|
-| `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD` | The Developer ID certificate with its key, as base64 of a .p12 file |
+| Secret                                                       | What it is                                                                         |
+| ------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
+| `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`            | The Developer ID certificate with its key, as base64 of a .p12 file                |
 | `APPLE_API_KEY`, `APPLE_API_ISSUER`, `APPLE_API_PRIVATE_KEY` | A key from App Store Connect, for notarizing: its id, the issuer, and the .p8 file |
-| `SPARKLE_PRIVATE_KEY` | Signs updates, for [Sparkle](https://sparkle-project.org) |
+| `SPARKLE_PRIVATE_KEY`                                        | Signs updates, for [Sparkle](https://sparkle-project.org)                          |
 
 The update key is also in the login keychain of the Mac that made it, under the account `turnbacktime`. **Don't lose it**: installed copies
 only accept updates signed with it (`SUPublicEDKey` in `scripts/build-app.sh`). To save a copy elsewhere:

@@ -8,7 +8,7 @@ struct TurnBack: ParsableCommand {
         commandName: "turnback",
         abstract: "Backs up folders to a network drive and keeps earlier versions of every file.",
         subcommands: [Init.self, Run.self, List.self, Versions.self, RestoreCommand.self, Status.self,
-                      Verify.self, Cleanup.self, Connect.self, Password.self, Login.self, Rebuild.self, Unlock.self,
+                      Verify.self, Cleanup.self, Purge.self, Connect.self, Password.self, Login.self, Rebuild.self, Unlock.self,
                       Delete.self])
 }
 
@@ -306,6 +306,33 @@ struct Cleanup: ParsableCommand {
         let r = try unlocking(repo) { try repo.cleanup(dryRun: dryRun, log: note) }
         print("\(dryRun ? "Would delete" : "Deleted") \(count(Int(r.expiredVersions), "old version")) and \(dryRun ? "rewrite" : "rewrote") \(count(r.rewrittenFiles, "data file")).")
         print("Size \(size(r.bytesBefore)) -> \(dryRun ? "about " : "")\(size(r.bytesAfter)).")
+        show("Problems:", r.problems, limit: 20)
+        if !r.problems.isEmpty { throw ExitCode.failure }
+    }
+}
+
+struct Purge: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        abstract: "Delete a file or folder from the backup, with every version of it.",
+        discussion: "Only for what is no longer on this Mac. Anything else would be backed up again.")
+
+    @OptionGroup var backup: BackupName
+    @Argument(help: "Where the file or folder was.") var path: String
+    @Flag(help: "Only show what would happen.") var dryRun = false
+    @Flag(help: "Don't ask.") var yes = false
+
+    func run() throws {
+        let repo = try backup.open(), path = fullPath(path), name = (path as NSString).lastPathComponent
+        let plan = try repo.cleanup(dryRun: true, purging: path)
+        print("\(path): \(count(Int(plan.purgedFiles), "file")) with \(count(Int(plan.expiredVersions), "version")), using \(size(plan.purgedBytes)) that nothing else uses.")
+        if dryRun { return }
+        if !yes {
+            print("They can't be restored after this. Type \(name) to go on: ", terminator: "")
+            guard readLine() == name else { throw BackupError("Nothing was deleted") }
+        }
+        let r = try unlocking(repo) { try repo.cleanup(purging: path, log: note) }
+        print("Deleted. Size \(size(r.bytesBefore)) -> \(size(r.bytesAfter)).")
+        if r.bytesBefore <= r.bytesAfter && plan.purgedBytes > 0 { print("The space is freed by a later cleanup, when enough around it is unused too.") }
         show("Problems:", r.problems, limit: 20)
         if !r.problems.isEmpty { throw ExitCode.failure }
     }
