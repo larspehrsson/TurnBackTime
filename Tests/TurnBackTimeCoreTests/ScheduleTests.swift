@@ -26,6 +26,11 @@ final class ScheduleTests: XCTestCase {
         }
         check("2026-12-23 15:30", "2026-12-23 12:00", "2026-12-23 16:00") { $0.kind = .hours }
         check("2026-12-23 23:30", "2026-12-23 20:00", "2026-12-24 00:00") { $0.kind = .hours }
+        // From any of its times, all around the clock.
+        for start in [90, 330, 1290] { check("2026-12-23 15:30", "2026-12-23 13:30", "2026-12-23 17:30") { $0.start = start } }
+        check("2026-12-23 23:30", "2026-12-23 21:30", "2026-12-24 01:30") { $0.start = 1290 }
+        check("2026-12-23 01:29", "2026-12-22 21:30", "2026-12-23 01:30") { $0.start = 1290 }
+        check("2026-12-23 15:10", "2026-12-23 14:15", "2026-12-23 15:15") { $0.hours = 1; $0.start = 555 }
         check("2026-12-23 11:59", "2026-12-22 12:00", "2026-12-23 12:00") { $0.kind = .daily }
         check("2026-12-23 12:00", "2026-12-23 12:00", "2026-12-24 12:00") { $0.kind = .daily }
         check("2026-12-23 12:30", "2026-12-23 12:00", "2026-12-23 18:00") { $0.kind = .twiceDaily }
@@ -36,6 +41,20 @@ final class ScheduleTests: XCTestCase {
         // The clock goes from 02:00 to 03:00 on 28 March, and noon stays noon.
         check("2027-03-28 11:00", "2027-03-27 12:00", "2027-03-28 12:00") { $0.kind = .daily }
         check("2027-03-28 03:10", "2027-03-28 03:00", "2027-03-29 02:30") { $0.kind = .daily; $0.time = 150 }
+    }
+
+    /// Settings from before the start could be set.
+    func testOldSettings() throws {
+        var s = Schedule()
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(s)) as? [String: Any])
+        XCTAssertNil(json["start"])
+        XCTAssertEqual(try JSONDecoder().decode(Schedule.self, from: JSONSerialization.data(withJSONObject: json)).firstTime, 0)
+        json["start"] = 615
+        XCTAssertEqual(try JSONDecoder().decode(Schedule.self, from: JSONSerialization.data(withJSONObject: json)).firstTime, 135)
+        s.start = 1440
+        XCTAssertThrowsError(try s.validate())
+        s.start = 1439
+        XCTAssertNoThrow(try s.validate())
     }
 
     func testDue() {

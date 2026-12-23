@@ -171,6 +171,22 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(backup.runs.count, runs)
     }
 
+    /// Computers that are set up at different times don't start together.
+    @MainActor func testStartOfTheSchedule() throws {
+        func at(_ hour: Int, _ minute: Int) -> Date { Calendar.current.date(bySettingHour: hour, minute: minute, second: 0, of: Date())! }
+        var s = SchedulePage.choosing(.hours, nil, now: at(21, 53))
+        XCTAssertEqual(s.start, 21 * 60 + 55)
+        XCTAssertEqual(SchedulePage.describe(s), "Every 4 hours, from " + at(1, 55).formatted(date: .omitted, time: .shortened))
+        XCTAssertEqual(SchedulePage.choosing(.hours, nil, now: at(10, 15)).start, 615)
+        XCTAssertEqual(SchedulePage.choosing(.hours, nil, now: at(23, 58)).start, 0)
+        // What was set stays.
+        s.start = 30
+        XCTAssertEqual(SchedulePage.choosing(.hours, SchedulePage.choosing(.daily, s)).start, 30)
+        XCTAssertNil(SchedulePage.choosing(.daily, nil).start)
+        XCTAssertNil(SchedulePage.choosing(.hours, Schedule()).start, "an existing one that starts at midnight")
+        XCTAssertEqual(SchedulePage.describe(Schedule()), "Every 4 hours")
+    }
+
     /// What isn't in a backup can be included from there.
     @MainActor func testIncludeFromFinder() throws {
         let app = AppModel(home: try makeBackup().home), backup = try XCTUnwrap(app.selected)
@@ -578,6 +594,7 @@ final class AppTests: XCTestCase {
         }
         try draw("add", AddBackupSheet())
         try draw("network", NetworkSheet { _ in })
+        try draw("schedule-hours", SchedulePage(home: model.home, schedule: .constant(SchedulePage.choosing(.hours, nil))).frame(width: 560, height: 480))
         let share = NetworkShare(host: "nas", share: "storage", user: "lars", path: "turnbacktime")
         try draw("network-missing", NetworkSheet(done: { _ in }, address: "nas/storage/turnbacktime", missing: NetworkLogin(share: share, password: "", tested: true, point: "")))
         try draw("network-problem", NetworkSheet(done: { _ in }, address: "nas/storage/turnbacktime",

@@ -6,8 +6,11 @@ public struct Schedule: Codable, Equatable {
     public enum Kind: String, Codable, CaseIterable { case hours, daily, twiceDaily, weekly, monthly }
 
     public var kind = Kind.hours
-    /// For `hours`: every so many hours, counted from midnight.
+    /// For `hours`: every so many hours.
     public var hours = 4
+    /// For `hours`: one of the times, in minutes after midnight, so that several computers don't all
+    /// start at once. Nil is midnight, as in settings from before this could be set.
+    public var start: Int?
     /// Minutes after midnight. The second one is for `twiceDaily`.
     public var time = 12 * 60
     public var secondTime = 18 * 60
@@ -25,15 +28,18 @@ public struct Schedule: Codable, Equatable {
     public init() {}
 
     func validate() throws {
-        guard (1...24).contains(hours), (0..<1440).contains(time), (0..<1440).contains(secondTime), (1...31).contains(monthDay),
+        guard (1...24).contains(hours), (0..<1440).contains(time), (0..<1440).contains(secondTime), (0..<1440).contains(start ?? 0), (1...31).contains(monthDay),
             weekdays.allSatisfy((1...7).contains), retries >= 0, retryMinutes >= 1 else { throw BackupError("The schedule isn't valid") }
         guard kind != .weekly || !weekdays.isEmpty else { throw BackupError("Choose at least one day of the week") }
     }
 
+    /// For `hours`: the first time of the day.
+    public var firstTime: Int { (start ?? 0) % (hours * 60) }
+
     private func times(on day: Date, _ calendar: Calendar) -> [Date] {
         var minutes: [Int]
         switch kind {
-        case .hours: minutes = stride(from: 0, to: 24, by: hours).map { $0 * 60 }
+        case .hours: minutes = Array(stride(from: firstTime, to: 1440, by: hours * 60))
         case .daily: minutes = [time]
         case .twiceDaily: minutes = [time, secondTime]
         case .weekly: minutes = weekdays.contains(calendar.component(.weekday, from: day)) ? [time] : []

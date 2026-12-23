@@ -11,10 +11,20 @@ struct SchedulePage: View {
     private var kind: Binding<Schedule.Kind?> {
         Binding(get: { schedule?.kind }, set: { new in
             guard let new else { schedule = nil; return }
-            var s = schedule ?? Schedule()
-            s.kind = new
-            schedule = s
+            schedule = Self.choosing(new, schedule)
         })
+    }
+
+    /// Every few hours starts from now unless something else was set, and not at midnight. Otherwise
+    /// all computers that back up to the same drive would start at the same time.
+    static func choosing(_ kind: Schedule.Kind, _ old: Schedule?, now: Date = Date()) -> Schedule {
+        var s = old ?? Schedule()
+        if kind == .hours, old?.kind != .hours, s.start == nil {
+            let c = Calendar.current.dateComponents([.hour, .minute], from: now)
+            s.start = ((c.hour ?? 0) * 60 + (c.minute ?? 0) + 4) / 5 * 5 % 1440
+        }
+        s.kind = kind
+        return s
     }
 
     var body: some View {
@@ -32,6 +42,7 @@ struct SchedulePage: View {
                 switch schedule?.kind {
                 case .hours:
                     Picker("Every", selection: shown.hours) { ForEach([1, 2, 3, 4, 6, 8, 12], id: \.self) { Text(Format.count($0, "hour")).tag($0) } }
+                    time("Starting at", Binding(get: { shown.wrappedValue.start ?? 0 }, set: { shown.wrappedValue.start = $0 }))
                 case .daily: time("At", shown.time)
                 case .twiceDaily:
                     time("At", shown.time)
@@ -90,7 +101,9 @@ struct SchedulePage: View {
     static func describe(_ s: Schedule) -> String {
         let at = date(s.time).formatted(date: .omitted, time: .shortened)
         switch s.kind {
-        case .hours: return s.hours == 1 ? "Every hour" : "Every \(s.hours) hours"
+        case .hours:
+            let every = s.hours == 1 ? "Every hour" : "Every \(s.hours) hours"
+            return s.firstTime == 0 ? every : every + ", from \(date(s.firstTime).formatted(date: .omitted, time: .shortened))"
         case .daily: return "Every day at \(at)"
         case .twiceDaily: return "Every day at \(at) and \(date(s.secondTime).formatted(date: .omitted, time: .shortened))"
         case .weekly: return week.filter(s.weekdays.contains).map { Calendar.current.shortWeekdaySymbols[$0 - 1] }.formatted(.list(type: .and)) + " at \(at)"

@@ -15,8 +15,8 @@ backup or restore is done, and only comes while the window is open.
 In the Recovery tab, right-click a file to see its versions,
 or double-click it for the full list.
 
-Backups can run every few hours, once or twice a day, weekly or monthly. Set that with "Schedule…" on the Backup tab. macOS
-then starts TurnBackTime in the background every five minutes, to see whether something is due. A time that was missed,
+Backups can run every few hours, once or twice a day, weekly or monthly. Set that with "Schedule…" on the Backup tab. Several
+computers that use the same drive are best given different times. macOS then starts TurnBackTime in the background every five minutes, to see whether something is due. A time that was missed,
 because the Mac was asleep or the network drive wasn't there, is made up for as soon as possible. macOS lists it in
 System Settings under Login Items & Extensions, where it can be switched off. Keep the app in the Applications folder:
 if it is moved or deleted, the schedule stops until the app is opened again.
