@@ -1,4 +1,4 @@
-# UltraBackup
+# TurnBackTime
 
 Backs up chosen folders on a Mac to a network drive and keeps earlier versions of every file.
 
@@ -8,11 +8,15 @@ There is a Mac app, and a command-line tool that does the same, apart from the s
 
 ## The app
 
-`scripts/build-app.sh` makes `build/UltraBackup.app`. In the Recovery tab, right-click a file to see its versions,
+Get the DMG from [Releases](https://github.com/larspehrsson/TurnBackTime/releases/latest), open it, and drag TurnBackTime to
+Applications. It works on Macs with macOS 14 or later, and updates itself: see TurnBackTime > Settings. An update waits until a
+backup or restore is done, and only comes while the window is open.
+
+In the Recovery tab, right-click a file to see its versions,
 or double-click it for the full list.
 
 Backups can run every few hours, once or twice a day, weekly or monthly. Set that with "Schedule…" on the Backup tab. macOS
-then starts UltraBackup in the background every five minutes, to see whether something is due. A time that was missed,
+then starts TurnBackTime in the background every five minutes, to see whether something is due. A time that was missed,
 because the Mac was asleep or the network drive wasn't there, is made up for as soon as possible. macOS lists it in
 System Settings under Login Items & Extensions, where it can be switched off. Keep the app in the Applications folder:
 if it is moved or deleted, the schedule stops until the app is opened again.
@@ -45,15 +49,15 @@ a new Mac that takes the place of an old one, with its folders and versions; the
 - They take turns: only one can write at a time. A schedule tries again after five minutes. If a Mac disappears in the
   middle, for example because it sleeps, another one takes over after 15 minutes, and the first continues later.
 - "Delete This Mac's Files" leaves the files of the others alone. Whoever leaves last deletes the backup.
-- Every computer needs a version of UltraBackup that can share. Older ones refuse a shared backup.
+- Every computer needs a version of TurnBackTime that can share. Older ones refuse a shared backup.
 
 ### In Finder
 
 Right-click a file or folder in Finder and look under Services (or Quick Actions):
 
-- **Restore with UltraBackup…** shows the versions of a file. For a folder it shows what is in the backup, including
+- **Restore with TurnBackTime…** shows the versions of a file. For a folder it shows what is in the backup, including
   files that have been deleted since.
-- **Back Up Now with UltraBackup** starts the backup that includes it.
+- **Back Up Now with TurnBackTime** starts the backup that includes it.
 
 They appear after the app has been opened once. To give them a keyboard shortcut or switch them off, go to System
 Settings > Keyboard > Keyboard Shortcuts > Services > Files and Folders.
@@ -63,17 +67,17 @@ see: in a ticked folder, hidden folders are backed up either way. To leave one o
 
 ## The command-line tool
 
-The app contains it, in `UltraBackup.app/Contents/Helpers/ultrabackup`. Put a link to it in your PATH:
+The app contains it, in `TurnBackTime.app/Contents/Helpers/turnback`. Put a link to it in your PATH:
 
 ```sh
-ln -s "$PWD/build/UltraBackup.app/Contents/Helpers/ultrabackup" /usr/local/bin/
+ln -s /Applications/TurnBackTime.app/Contents/Helpers/turnback /usr/local/bin/
 
-ultrabackup init MacBook --to /Volumes/storage --source ~/Documents --source ~/code
-ultrabackup backup --dry-run                      # see what would happen
-ultrabackup backup
+turnback init MacBook --to /Volumes/storage --source ~/Documents --source ~/code
+turnback backup --dry-run                      # see what would happen
+turnback backup
 ```
 
-Connect the network drive in Finder first. After `ultrabackup login`, or with a login saved in the app, UltraBackup
+Connect the network drive in Finder first. After `turnback login`, or with a login saved in the app, TurnBackTime
 connects to it by itself from then on. Give the app, or your terminal, **Full Disk Access**
 (System Settings > Privacy & Security), or macOS hides some folders from the backup.
 
@@ -99,7 +103,7 @@ computer in the same backup with `--computer <name>`.
 
 ## Settings
 
-`ultrabackup status` shows where the settings file is. Edit it with any text editor.
+`turnback status` shows where the settings file is. Edit it with any text editor.
 
 - `sources`: folders to back up. Removing one treats its files as deleted; they're kept for `keepDeletedDays`.
 - `excludedPaths`: files and folders inside the sources to leave out, as full paths.
@@ -126,7 +130,7 @@ Nothing is ever deleted from the backup except by `cleanup` and `delete`, which 
   **On any other Mac you need the password. It can't be reset**, so keep it somewhere that isn't this Mac.
 - Someone with access to the share can still see how large the backup is, how it grows, and roughly how large the
   stored pieces are. They can also delete it: encryption protects against reading, not against removal.
-- The catalog on this Mac isn't encrypted by UltraBackup. FileVault takes care of that.
+- The catalog on this Mac isn't encrypted by TurnBackTime. FileVault takes care of that.
 - Network drives with a recycle bin keep empty leftovers of deleted data files at most.
 - A new version means new *contents*. If only dates, permissions or tags change, the current version is updated.
 - Something that can't be read, or a source that isn't connected, is never treated as deleted.
@@ -143,8 +147,34 @@ Nothing is ever deleted from the backup except by `cleanup` and `delete`, which 
 
 ## Development
 
-`swift test --parallel` runs the tests. With `ULTRABACKUP_HOME` set to a folder, settings and keys are kept there
-instead of in your own Library and Keychain, which is useful for trying things out. `ULTRABACKUP_TEST_SHARE` makes the tests use a folder on a real network drive. [FORMAT.md](FORMAT.md) describes the files on the share.
+`swift test --parallel` runs the tests. With `TURNBACK_HOME` set to a folder, settings and keys are kept there
+instead of in your own Library and Keychain, which is useful for trying things out. `TURNBACK_TEST_SHARE` makes the tests use a folder on a real network drive. [FORMAT.md](FORMAT.md) describes the files on the share.
 
-GitHub builds and tests every push to `main` and every pull request (`.github/workflows/build.yml`). The app is attached to each
-run, but not signed with a certificate: macOS blocks it at first, and it can't use keys that another build saved.
+`scripts/build-app.sh` makes `build/TurnBackTime.app`, and `scripts/make-icon.sh` the icon from `Resources/AppIcon.svg`.
+
+### Releases
+
+GitHub tests every push and pull request (`.github/workflows/build.yml`), and builds the app for Apple and Intel Macs:
+
+- **A push to `main`** replaces the files of the [latest release](https://github.com/larspehrsson/TurnBackTime/releases/tag/latest), as
+  version `0.1.<run number>`. **Installed copies update to it**, so what isn't ready belongs in a branch. Only changes to
+  documentation don't make a release.
+- **A tag** such as `v1.0.0` makes a release of its own, which stays. Installed copies don't look at those.
+- **A pull request** publishes nothing. The app is attached to the run, without a certificate. To try a branch with the
+  certificate: `gh workflow run build.yml --ref <branch>`.
+
+If a test fails, or Apple doesn't notarize the app, nothing is published. The same if one of these secrets is missing:
+
+| Secret | What it is |
+|---|---|
+| `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD` | The Developer ID certificate with its key, as base64 of a .p12 file |
+| `APPLE_SIGNING_IDENTITY` | Its name, `Developer ID Application: ...` |
+| `APPLE_API_KEY`, `APPLE_API_ISSUER`, `APPLE_API_PRIVATE_KEY` | A key from App Store Connect, for notarizing: its id, the issuer, and the .p8 file |
+| `SPARKLE_PRIVATE_KEY` | Signs updates, for [Sparkle](https://sparkle-project.org) |
+
+The update key is also in the login keychain of the Mac that made it, under the account `turnbacktime`. **Don't lose it**: installed copies
+only accept updates signed with it (`SUPublicEDKey` in `scripts/build-app.sh`). To save a copy elsewhere:
+
+```sh
+.build/artifacts/sparkle/Sparkle/bin/generate_keys --account turnbacktime -x turnbacktime-update.key
+```

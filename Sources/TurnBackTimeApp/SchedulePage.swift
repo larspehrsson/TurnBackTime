@@ -1,0 +1,115 @@
+import SwiftUI
+import TurnBackTimeCore
+
+struct SchedulePage: View {
+    var home: Home
+    @Binding var schedule: Schedule?
+
+    /// What the page shows while the schedule is off, so that turning it on again keeps it.
+    private var shown: Binding<Schedule> { Binding(get: { schedule ?? Schedule() }, set: { schedule = $0 }) }
+
+    private var kind: Binding<Schedule.Kind?> {
+        Binding(get: { schedule?.kind }, set: { new in
+            guard let new else { schedule = nil; return }
+            var s = schedule ?? Schedule()
+            s.kind = new
+            schedule = s
+        })
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("Back up", selection: kind) {
+                    Text("Only when you start it").tag(Schedule.Kind?.none)
+                    Divider()
+                    Text("Every few hours").tag(Schedule.Kind?.some(.hours))
+                    Text("Once a day").tag(Schedule.Kind?.some(.daily))
+                    Text("Twice a day").tag(Schedule.Kind?.some(.twiceDaily))
+                    Text("Every week").tag(Schedule.Kind?.some(.weekly))
+                    Text("Every month").tag(Schedule.Kind?.some(.monthly))
+                }
+                switch schedule?.kind {
+                case .hours:
+                    Picker("Every", selection: shown.hours) { ForEach([1, 2, 3, 4, 6, 8, 12], id: \.self) { Text(Format.count($0, "hour")).tag($0) } }
+                case .daily: time("At", shown.time)
+                case .twiceDaily:
+                    time("At", shown.time)
+                    time("And at", shown.secondTime)
+                case .weekly:
+                    LabeledContent("On") { HStack(spacing: 4) { ForEach(Self.week, id: \.self) { day($0) } } }
+                    time("At", shown.time)
+                case .monthly:
+                    Picker("On day", selection: shown.monthDay) { ForEach(1...31, id: \.self) { Text("\($0)").tag($0) } }
+                    time("At", shown.time)
+                case nil: EmptyView()
+                }
+            } footer: {
+                if schedule != nil {
+                    Text("It also runs when TurnBackTime isn't open. If the Mac is asleep, off, or away from the network drive at that time, the backup runs as soon as it can.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if schedule != nil {
+                ScheduleProblem(home: home)
+                Section {
+                    Toggle("Don't start on battery power", isOn: shown.onlyOnPower)
+                }
+                Section {
+                    Picker("Try again", selection: shown.retries) { ForEach([0, 1, 3, 5, 10], id: \.self) { Text($0 == 0 ? "Never" : Format.count($0, "time")).tag($0) } }
+                    if shown.wrappedValue.retries > 0 {
+                        Picker("Wait first", selection: shown.retryMinutes) { ForEach([5, 10, 30, 60], id: \.self) { Text(Format.count($0, "minute")).tag($0) } }
+                    }
+                } header: { Text("If a backup fails") } footer: {
+                    Text("You get a notification when it stops trying.").foregroundStyle(.secondary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func time(_ label: String, _ minutes: Binding<Int>) -> some View {
+        DatePicker(label, selection: Binding(
+            get: { Self.date(minutes.wrappedValue) },
+            set: { let c = Calendar.current.dateComponents([.hour, .minute], from: $0); minutes.wrappedValue = (c.hour ?? 0) * 60 + (c.minute ?? 0) }
+        ), displayedComponents: .hourAndMinute)
+    }
+
+    private func day(_ n: Int) -> some View {
+        Toggle(Calendar.current.shortWeekdaySymbols[n - 1], isOn: Binding(
+            get: { shown.wrappedValue.weekdays.contains(n) },
+            set: { on in if on { shown.wrappedValue.weekdays.insert(n) } else { shown.wrappedValue.weekdays.remove(n) } }
+        )).toggleStyle(.button)
+    }
+
+    /// Starting with the day that weeks start with here.
+    private static var week: [Int] { (0..<7).map { (Calendar.current.firstWeekday - 1 + $0) % 7 + 1 } }
+
+    private static func date(_ minutes: Int) -> Date { Calendar.current.date(bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: Date()) ?? Date() }
+
+    static func describe(_ s: Schedule) -> String {
+        let at = date(s.time).formatted(date: .omitted, time: .shortened)
+        switch s.kind {
+        case .hours: return s.hours == 1 ? "Every hour" : "Every \(s.hours) hours"
+        case .daily: return "Every day at \(at)"
+        case .twiceDaily: return "Every day at \(at) and \(date(s.secondTime).formatted(date: .omitted, time: .shortened))"
+        case .weekly: return week.filter(s.weekdays.contains).map { Calendar.current.shortWeekdaySymbols[$0 - 1] }.formatted(.list(type: .and)) + " at \(at)"
+        case .monthly: return "Day \(s.monthDay) of the month at \(at)"
+        }
+    }
+}
+
+/// Shown when macOS doesn't let the schedule run.
+struct ScheduleProblem: View {
+    var home: Home
+
+    var body: some View {
+        if ScheduleAgent.applies(to: home), ScheduleAgent.state == .needsApproval {
+            LabeledContent {
+                Button("Open System Settings") { ScheduleAgent.openSettings() }
+            } label: {
+                Label("Turned off in System Settings, under Login Items", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            }
+        }
+    }
+}

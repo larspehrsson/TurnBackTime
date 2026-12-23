@@ -3,7 +3,7 @@
 Version 2 is the same as 1, but with more than one computer in it. A program that doesn't know about that must not write to it.
 
 ```
-MacBook.ultrabackup/
+MacBook.turnbacktime/
   repository.json   format version, id, and for an encrypted backup its locked key
   settings.json     copy of the settings, for a new Mac (encrypted if the backup is)
   catalog           SQLite database, compressed with zstd; refreshed about once a day
@@ -15,12 +15,12 @@ Numbers are little-endian. Checksums called CRC are CRC-32 as in zip.
 
 ## Data files
 
-A 32-byte header: `UBDATA01`, repository id (16 bytes), file number (u32), CRC of the 28 bytes before it.
+A 32-byte header: `TBDATA01`, repository id (16 bytes), file number (u32), CRC of the 28 bytes before it.
 After that come records, only ever added at the end:
 
 | Bytes | Record header (64 bytes) |
 |---|---|
-| 0-3 | `UBR1` |
+| 0-3 | `TBR1` |
 | 4 | Type: 1 object, 2 list, 3 commit |
 | 5 | Compression: 0 none, 1 zstd |
 | 8-15 | Stored length: how many bytes follow the header |
@@ -34,7 +34,7 @@ After that come records, only ever added at the end:
 - **Commit**: JSON with a sequence number, where its lists are and where the previous commit is.
   If `full` is true, its lists hold the entire catalog and nothing earlier is needed.
 
-Right after each commit comes a 64-byte **trailer**: `UBTRAIL1`, repository id, sequence (i64), offset of the
+Right after each commit comes a 64-byte **trailer**: `TBTRAIL1`, repository id, sequence (i64), offset of the
 commit record (i64), its own offset (i64), 12 zero bytes, CRC of the 60 bytes before it.
 
 **Anything after the last valid trailer is unfinished work** and is removed by the next backup.
@@ -47,12 +47,12 @@ to it, password in Unicode NFC. Changing the password only replaces this lock.
 
 HKDF-SHA256 (salt: repository id) makes three keys from the master key, named by their info text:
 
-- `ultrabackup records`: contents of records, AES-256-GCM, stored as nonce (12), data, tag (16). Compression comes first.
+- `turnbacktime records`: contents of records, AES-256-GCM, stored as nonce (12), data, tag (16). Compression comes first.
   Additional data: repository id, type (1 byte), compression (1 byte), original length (i64), hash.
-- `ultrabackup names`: the hash in a record header is HMAC-SHA256 with this key. A plain checksum would show which
+- `turnbacktime names`: the hash in a record header is HMAC-SHA256 with this key. A plain checksum would show which
   known files are in the backup.
-- `ultrabackup files`: `settings.json` as one piece, with the repository id and `settings` as additional data. The
-  `catalog` is `UBFILE01`, a random id (16), then pieces of 4 MB plus 28 bytes, each with the repository id, `catalog`,
+- `turnbacktime files`: `settings.json` as one piece, with the repository id and `settings` as additional data. The
+  `catalog` is `TBFILE01`, a random id (16), then pieces of 4 MB plus 28 bytes, each with the repository id, `catalog`,
   random id, piece number (i64) and whether it is the last (1 byte) as additional data.
 
 Not hidden: record headers and trailers, so the number, kind and size of records.
@@ -79,7 +79,7 @@ data file. Before each commit, a computer checks that the lock still has its own
 commit with the highest sequence number counts, and a computer that finds its own last commit isn't an ancestor of that one loads the
 catalog again.
 
-## Getting files out without UltraBackup
+## Getting files out without TurnBackTime
 
 This is for a backup without encryption. For an encrypted one, decrypt the catalog and pieces first, as described above.
 

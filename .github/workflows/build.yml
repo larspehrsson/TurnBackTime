@@ -1,28 +1,49 @@
 name: Build
 
+# Tests every push and pull request, and publishes the app:
+#   - push to main   -> the "latest" release. Installed copies update from it
+#   - push a v* tag  -> a release of its own, such as v1.0.0 -> "TurnBackTime 1.0.0"
+#   - pull requests  -> nothing is published. The app is attached to the run, without a certificate
+#
+# Actions are pinned to commits (version in a comment): this job has the Apple signing keys.
+
 on:
   push:
     branches: [main]
+    tags: ["v*"]
+    paths-ignore: ["**.md"]
   pull_request:
   workflow_dispatch:
 
-permissions:
-  contents: read
+# Versions from main are this and the number of the run.
+env:
+  BASE_VERSION: "0.1"
 
-# A newer push makes the build of an older one pointless.
+# Never two at once for main, so that a release never mixes the files of two builds.
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: write
 
 jobs:
   build:
+    # GitHub's own machines, also for main: anyone can send a pull request to a public repository.
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # for the list of changes since the last release
+          persist-credentials: false
 
-      - name: Versions
-        run: sw_vers && swift --version
+      - name: Version
+        run: |
+          sw_vers && swift --version
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF_NAME#v}"; else v="$BASE_VERSION.$GITHUB_RUN_NUMBER"; fi
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
 
       - name: Build the tests
         run: swift build --build-tests
@@ -30,16 +51,126 @@ jobs:
       - name: Test
         run: swift test --skip-build --parallel
 
-      # Not signed with a certificate, so macOS asks for permissions again after every build.
+      # Not for pull requests, so that a change can be tried without the keys.
+      - name: Get the certificate ready
+        if: github.event_name != 'pull_request'
+        env:
+          CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          API_KEY: ${{ secrets.APPLE_API_KEY }}
+          API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          for name in CERTIFICATE CERTIFICATE_PASSWORD IDENTITY API_ISSUER API_KEY API_PRIVATE_KEY SPARKLE_PRIVATE_KEY; do
+            if [ -z "${!name}" ]; then
+              echo "::warning::The secret for $name is missing, so nothing is published"
+              exit 0
+            fi
+          done
+          umask 077
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(uuidgen)"
+          printf '%s' "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 7200 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -P "$CERTIFICATE_PASSWORD" -t cert -f pkcs12 -k "$keychain" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          security find-identity -v -p codesigning "$keychain"
+          printf '%s\n' "$API_PRIVATE_KEY" > "$RUNNER_TEMP/notary.p8"
+          {
+            echo "RELEASE=1"
+            echo "SIGN_IDENTITY=$IDENTITY"
+            echo "TIMESTAMP=1"
+            echo "NOTARY_KEY_PATH=$RUNNER_TEMP/notary.p8"
+            echo "NOTARY_KEY_ID=$(printf '%s' "$API_KEY" | tr -d '[:space:]')"
+            echo "NOTARY_ISSUER=$(printf '%s' "$API_ISSUER" | tr -d '[:space:]')"
+          } >> "$GITHUB_ENV"
+
       - name: Build the app
+        env:
+          UNIVERSAL: "1"
         run: |
           scripts/build-app.sh
-          codesign --verify --deep --strict build/UltraBackup.app
-          ditto -c -k --keepParent build/UltraBackup.app UltraBackup.zip
+          scripts/package.sh
+          lipo -archs build/TurnBackTime.app/Contents/MacOS/TurnBackTime build/TurnBackTime.app/Contents/Helpers/turnback || true
+          if [ "${RELEASE:-}" = 1 ]; then spctl --assess --type execute --verbose build/TurnBackTime.app; fi
 
-      - uses: actions/upload-artifact@v7
+      # What installed copies read: the newest version, what changed, and the signature of the ZIP.
+      - name: Describe the update
+        if: env.RELEASE == '1' && github.ref == 'refs/heads/main'
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          zip="TurnBackTime-$VERSION.zip"
+          signature="$(printf '%s' "$SPARKLE_PRIVATE_KEY" | .build/artifacts/sparkle/Sparkle/bin/sign_update --ed-key-file - "dist/$zip")"
+          range=-1; if git rev-parse -q --verify refs/tags/latest > /dev/null; then range="refs/tags/latest..HEAD"; fi
+          git log --no-merges --format='%s' $range > "$RUNNER_TEMP/changes.txt"
+          [ -s "$RUNNER_TEMP/changes.txt" ] || git log -1 --format='%s' > "$RUNNER_TEMP/changes.txt"
+          changes="$(sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's|.*|<li>&</li>|' "$RUNNER_TEMP/changes.txt")"
+          cat > dist/appcast.xml <<XML
+          <?xml version="1.0" encoding="utf-8"?>
+          <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+            <channel>
+              <title>TurnBackTime</title>
+              <item>
+                <title>Version $VERSION</title>
+                <pubDate>$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S +0000')</pubDate>
+                <sparkle:version>$BUILD_NUMBER</sparkle:version>
+                <sparkle:shortVersionString>$VERSION</sparkle:shortVersionString>
+                <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+                <description><![CDATA[<ul>$changes</ul>]]></description>
+                <enclosure url="https://github.com/$GITHUB_REPOSITORY/releases/download/latest/$zip" type="application/octet-stream" $signature/>
+              </item>
+            </channel>
+          </rss>
+          XML
+          xmllint --noout dist/appcast.xml && cat dist/appcast.xml
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: UltraBackup
-          path: UltraBackup.zip
+          name: TurnBackTime-${{ env.VERSION }}
+          path: dist/*
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 14
+
+      - name: Publish to the latest release
+        if: env.RELEASE == '1' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes="Open the DMG and drag TurnBackTime to Applications. It updates itself from then on. Built from ${GITHUB_SHA:0:7}.
+
+          $(sed 's/^/- /' "$RUNNER_TEMP/changes.txt")"
+          gh release view latest > /dev/null 2>&1 || gh release create latest --target "$GITHUB_SHA" --title "TurnBackTime" --notes "$notes"
+          old="$(gh release view latest --json assets --jq '.assets[].name')"
+          gh release upload latest dist/*.zip dist/*.dmg --clobber
+          # The description last, once what it points to is there. Then the old files can go.
+          gh release upload latest dist/appcast.xml --clobber
+          for name in $old; do
+            [ -e "dist/$name" ] || gh release delete-asset latest "$name" --yes
+          done
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/latest" -f sha="$GITHUB_SHA" -F force=true > /dev/null
+          gh release edit latest --latest --title "TurnBackTime $VERSION" --notes "$notes"
+          # GitHub shows when a release was first published. Publishing it again makes that today.
+          gh release edit latest --draft=true > /dev/null || true
+          gh release edit latest --draft=false --latest
+
+      - name: Publish the tagged release
+        if: env.RELEASE == '1' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --verify-tag --latest=false --title "TurnBackTime $VERSION" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" dist/*.zip dist/*.dmg --clobber
+
+      - name: Remove the keys
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/notary.p8"
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2> /dev/null || true
