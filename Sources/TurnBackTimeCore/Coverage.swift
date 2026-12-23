@@ -28,6 +28,25 @@ extension BackupConfig {
         }
         return .included
     }
+
+    /// These settings with some folders ticked as well. Nil when that isn't enough to include them,
+    /// because of an exclusion for example.
+    public func including(_ folders: [String]) -> BackupConfig? {
+        var selection = FolderSelection(included: sources, excluded: excludedPaths), isKnown = true
+        let folders = folders.map(Disk.settle)
+        // A backup never contains itself.
+        guard !folders.contains(where: { $0 == destination || $0.hasPrefix(destination + "/") }) else { return nil }
+        for folder in folders where selection.state(of: folder) != .on {
+            // Ticking a folder in an unticked one unticks what is next to it, so that has to be known.
+            selection.toggle(folder) { parent in
+                guard let names = try? Disk.list(parent) else { isKnown = false; return [] }
+                return names.map { Disk.join(parent, $0) }
+            }
+        }
+        var new = self
+        (new.sources, new.excludedPaths) = (selection.included.sorted(), selection.excluded.sorted())
+        return isKnown && folders.allSatisfy { new.coverage(of: $0) == .included } ? new : nil
+    }
 }
 
 extension Repository {

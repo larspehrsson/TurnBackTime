@@ -41,7 +41,11 @@ struct ContentView: View {
             case .connect(let path, let login): ConnectSheet(path: path, login: login)
             }
         }
-        .alert(item: $model.message) { Alert(title: Text($0.title), message: Text($0.text)) }
+        .alert(model.message?.title ?? "", isPresented: Binding { model.message != nil } set: { if !$0 { model.message = nil } }, presenting: model.message) { message in
+            // Later, because closing this clears the message, and the action can have a new one.
+            ForEach(message.choices) { choice in Button(choice.title) { DispatchQueue.main.async(execute: choice.action) } }
+            if message.choices.isEmpty { Button("OK") {} } else { Button("Not Now", role: .cancel) {} }
+        } message: { Text($0.text) }
     }
 }
 

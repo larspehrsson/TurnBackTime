@@ -61,6 +61,8 @@ Right-click a file or folder in Finder and look under Services, at the end of th
   files that have been deleted since.
 - **Back Up Now with TurnBackTime** starts the backup that includes it.
 
+If it isn't in a backup, both offer to include it from then on. For a file, that is the folder that it is in.
+
 They appear after the app has been opened once. To give them a keyboard shortcut or switch them off, go to System
 Settings > Keyboard > Keyboard Shortcuts > Services > Files and Folders.
 

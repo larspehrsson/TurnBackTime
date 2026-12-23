@@ -6,6 +6,14 @@ struct Message: Identifiable {
     let id = UUID()
     var title: String
     var text: String
+    /// What can be done about it. Without any there is only OK.
+    var choices: [Choice] = []
+
+    struct Choice: Identifiable {
+        var title: String
+        var action: () -> Void
+        var id: String { title }
+    }
 }
 
 final class AppModel: ObservableObject {
@@ -216,6 +224,7 @@ final class BackupModel: ObservableObject, Identifiable {
             work = nil
             stopping = false
             refresh()
+            backUpAgain()
         } else if home.activityStamp(name) != stamp { refresh() }
     }
 
@@ -288,8 +297,25 @@ final class BackupModel: ObservableObject, Identifiable {
                 case .failure(is PasswordNeeded): self.askPassword = { self.perform(initial, title, body, then: then) }
                 case .failure(let error): self.message = Message(title: title, text: "\(error)")
                 }
+                self.backUpAgain()
             }
         }
+    }
+
+    /// Whether to start another backup after the current work.
+    private var isAnotherWaiting = false
+
+    private func backUpAgain() {
+        guard isAnotherWaiting else { return }
+        isAnotherWaiting = false
+        backUp()
+    }
+
+    /// Adds folders to this backup, and backs up now, or after what is running.
+    func include(_ folders: [String]) throws {
+        guard let new = config.including(folders) else { throw BackupError("That didn't include everything. Use Choose Folders instead") }
+        try save(new)
+        if isBusy { isAnotherWaiting = true } else { backUp() }
     }
 
     private func show(_ work: Work) { DispatchQueue.main.async { if self.isBusy { self.work = work } } }
@@ -303,6 +329,7 @@ final class BackupModel: ObservableObject, Identifiable {
 
     func stopBackup() {
         stopping = true
+        isAnotherWaiting = false
         if let elsewhere { elsewhere.stop() } else { stop.value = true }
     }
 

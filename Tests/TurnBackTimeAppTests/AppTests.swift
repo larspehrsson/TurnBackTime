@@ -166,6 +166,81 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(backup.runs.count, runs)
     }
 
+    /// What isn't in a backup can be included from there.
+    @MainActor func testIncludeFromFinder() throws {
+        let app = AppModel(home: try makeBackup().home), backup = try XCTUnwrap(app.selected)
+        func make(_ path: String) throws -> String {
+            try FileManager.default.createDirectory(atPath: root + "/" + (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            try Data(path.utf8).write(to: URL(fileURLWithPath: root + "/" + path))
+            return root + "/" + path
+        }
+        func accept(_ title: String = "Include and Back Up") throws {
+            let choice = try XCTUnwrap(app.message?.choices.first { $0.title == title }, app.message?.text ?? "no message")
+            app.message = nil
+            choice.action()
+            wait("backed up") { !backup.isBusy }
+            XCTAssertNil(app.message?.text)
+            XCTAssertNil(backup.message?.text)
+        }
+        // A folder.
+        let film = try make("Movies/film.mov"), movies = root + "/Movies"
+        app.backUp([movies])
+        XCTAssertEqual(app.message?.title, "“Movies” isn't backed up")
+        XCTAssertTrue(app.message!.text.hasSuffix("Do you want to include the folder “Movies”, with everything in it?"), app.message!.text)
+        XCTAssertEqual(backup.config.sources, [source], "not without asking")
+        try accept()
+        XCTAssertEqual(backup.config.sources, [movies, source])
+        XCTAssertEqual(try app.home.load("Test").sources, [movies, source])
+        XCTAssertNotNil(backup.repo.entry(for: film))
+
+        // A file, when restoring: the folder that it is in.
+        let song = try make("Music/song.mp3")
+        app.showInRecovery([song])
+        XCTAssertEqual(app.message?.title, "“song.mp3” isn't in a backup yet")
+        XCTAssertTrue(app.message!.text.hasSuffix("Do you want to include the folder “Music”, with everything in it, from now on?"), app.message!.text)
+        try accept()
+        XCTAssertEqual(backup.config.sources, [movies, root + "/Music", source])
+        app.showInRecovery([song])
+        XCTAssertNil(app.message?.text)
+        XCTAssertEqual(backup.showing?.path, song)
+
+        // An unticked folder in one that is included. An exclusion can't be helped this way.
+        var config = backup.config
+        config.excludedPaths = [source + "/folder"]
+        try backup.save(config)
+        try write(".DS_Store", "x")
+        app.backUp([source + "/folder", source + "/.DS_Store"])
+        XCTAssertTrue(app.message!.text.contains("the folder “folder”, with"), app.message!.text)
+        try accept()
+        XCTAssertEqual(backup.config.excludedPaths, [])
+        app.backUp([source + "/.DS_Store"])
+        XCTAssertEqual(app.message?.choices.count, 0, app.message!.text)
+        app.message = nil
+
+        // Several at once, while a backup runs: they are in the next one, which follows by itself.
+        let one = try make("One/a"), two = try make("Two/deep/b")
+        app.backUp([one, root + "/Two", root + "/Two/deep"])
+        XCTAssertTrue(app.message!.text.contains("the folders “One” and “Two”, with everything in them?"), app.message!.text)
+        let choice = try XCTUnwrap(app.message?.choices.first)
+        app.message = nil
+        backup.backUp()
+        XCTAssertTrue(backup.isBusy)
+        choice.action()
+        wait("both") { !backup.isBusy && backup.repo.entry(for: two) != nil }
+        XCTAssertNotNil(backup.repo.entry(for: one))
+
+        // With a second backup, there is a button for each. Neither for the backup itself.
+        _ = try Repository.create(BackupConfig(name: "Other", destination: root + "/share/Other.turnbacktime", sources: [source]), password: "x", home: app.home, iterations: 1000)
+        app.reload()
+        app.backUp([try make("Three/c")])
+        XCTAssertEqual(app.message?.choices.map(\.title).sorted(), ["Include in “Other”", "Include in “Test”"])
+        try accept("Include in “Test”")
+        XCTAssertEqual(app.selection, "Test")
+        app.backUp([backup.config.destination])
+        XCTAssertEqual(app.message?.choices.map(\.title), ["Include and Back Up"], "only the other one can have it")
+        app.message = nil
+    }
+
     @MainActor func testShortcutShowsHiddenFolders() throws {
         let defaults = UserDefaults.standard, key = "showHiddenFolders", before = defaults.object(forKey: key)
         defer { defaults.set(before, forKey: key) }
