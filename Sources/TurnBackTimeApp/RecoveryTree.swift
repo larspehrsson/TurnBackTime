@@ -161,12 +161,15 @@ struct RecoveryTree: NSViewRepresentable {
             return node.children!
         }
 
-        private func sort(_ nodes: [RecoveryNode]) -> [RecoveryNode] {
-            let order = tree?.sortDescriptors.first
+        private func sort(_ nodes: [RecoveryNode]) -> [RecoveryNode] { Self.sort(nodes, by: tree?.sortDescriptors.first) }
+
+        /// Folders come before files, whichever column is chosen and in both directions.
+        static func sort(_ nodes: [RecoveryNode], by order: NSSortDescriptor?) -> [RecoveryNode] {
             let up = order?.ascending ?? true
             func byName(_ a: RecoveryNode, _ b: RecoveryNode) -> ComparisonResult { a.item.name.localizedStandardCompare(b.item.name) }
             return nodes.sorted { a, b in
-                var r: ComparisonResult
+                if a.item.isFolder != b.item.isFolder { return a.item.isFolder }
+                let r: ComparisonResult
                 switch order?.key {
                 case "modified": r = compare(a.item.modified ?? .distantPast, b.item.modified ?? .distantPast)
                 case "size": r = compare(a.item.size, b.item.size)
@@ -179,7 +182,7 @@ struct RecoveryTree: NSViewRepresentable {
             }
         }
 
-        private func compare<T: Comparable>(_ a: T, _ b: T) -> ComparisonResult { a < b ? .orderedAscending : a > b ? .orderedDescending : .orderedSame }
+        private static func compare<T: Comparable>(_ a: T, _ b: T) -> ComparisonResult { a < b ? .orderedAscending : a > b ? .orderedDescending : .orderedSame }
 
         func outlineView(_ v: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int { children(item).count }
         func outlineView(_ v: NSOutlineView, child index: Int, ofItem item: Any?) -> Any { children(item)[index] }
