@@ -26,6 +26,12 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
 cp "$bin/TurnBackTimeApp" "$app/Contents/MacOS/TurnBackTime"
 cp "$bin/turnback" "$app/Contents/Helpers/turnback"
 cp Resources/AppIcon.icns "$app/Contents/Resources/"
+licenses="$app/Contents/Resources/Licenses"
+mkdir -p "$licenses"
+cp LICENSE "$licenses/TurnBackTime.txt"
+cp .build/checkouts/Sparkle/LICENSE "$licenses/Sparkle.txt"
+cp .build/checkouts/zstd/LICENSE "$licenses/Zstandard.txt"
+cp .build/checkouts/swift-argument-parser/LICENSE.txt "$licenses/SwiftArgumentParser.txt"
 ditto "$bin/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

@@ -180,3 +180,9 @@ only accept updates signed with it (`SUPublicEDKey` in `scripts/build-app.sh`). 
 ```sh
 .build/artifacts/sparkle/Sparkle/bin/generate_keys --account turnbacktime -x turnbacktime-update.key
 ```
+
+## License
+
+[MIT](LICENSE). The app contains [Sparkle](https://github.com/sparkle-project/Sparkle) (MIT), [Zstandard](https://github.com/facebook/zstd)
+(BSD) and [Swift Argument Parser](https://github.com/apple/swift-argument-parser) (Apache 2.0). Their licenses are in
+`Contents/Resources/Licenses` in the app.
