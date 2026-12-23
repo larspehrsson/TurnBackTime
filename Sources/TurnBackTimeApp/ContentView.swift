@@ -34,7 +34,6 @@ struct ContentView: View {
                 }
             }
         }
-        .navigationTitle(model.selected?.name ?? "TurnBackTime")
         .sheet(item: $model.sheet) { sheet in
             switch sheet {
             case .add: AddBackupSheet()
