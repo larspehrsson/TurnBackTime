@@ -133,7 +133,8 @@ struct Trailer {
         let d = Data(data)
         guard d.count == Self.size, d.prefix(8) == Self.magic, d[8..<24] == repository.bytes,
             d.readLE(UInt32.self, at: 60) == CRC32.checksum(d.prefix(60)),
-            d.readLE(Int64.self, at: 40) == offset
+            d.readLE(Int64.self, at: 40) == offset,
+            (0..<1 << 62).contains(d.readLE(Int64.self, at: 24))  // there has to be a next one
         else { return nil }
         self.repository = repository
         sequence = d.readLE(Int64.self, at: 24)

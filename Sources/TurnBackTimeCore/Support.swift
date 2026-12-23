@@ -124,18 +124,21 @@ enum Zstd {
         try output.sync()
     }
 
-    static func decompressFile(from source: String, to target: String) throws {
+    /// `limit` is for a file that somebody made to fill the disk. A catalog gets at most a few times smaller.
+    static func decompressFile(from source: String, to target: String, limit: Int64? = nil) throws {
         guard let ctx = ZSTD_createDCtx() else { throw BackupError("Out of memory") }
         defer { ZSTD_freeDCtx(ctx) }
         let input = try File(source, O_RDONLY)
         let output = try File(target, O_WRONLY | O_CREAT | O_TRUNC)
         var outBuffer = Data(count: 4 << 20)
         var last = 1
+        var room = try limit ?? (64 << 20) + 50 * Disk.status(source).st_size
         while case let block = try input.readUpTo(4 << 20), !block.isEmpty {
             try block.withUnsafeBytes { src in
                 var inBuf = ZSTD_inBuffer(src: src.baseAddress, size: src.count, pos: 0)
                 var full = false
-                while inBuf.pos < inBuf.size || full {
+                // Asking for more after the end would look like the start of another one.
+                while inBuf.pos < inBuf.size || (full && last != 0) {
                     let produced = try outBuffer.withUnsafeMutableBytes { dst -> Int in
                         var outBuf = ZSTD_outBuffer(dst: dst.baseAddress, size: dst.count, pos: 0)
                         last = ZSTD_decompressStream(ctx, &outBuf, &inBuf)
@@ -143,6 +146,8 @@ enum Zstd {
                         full = outBuf.pos == outBuf.size
                         return outBuf.pos
                     }
+                    room -= Int64(produced)
+                    guard room >= 0 else { throw BackupError("\(source) is damaged") }
                     try output.write(outBuffer.prefix(produced))
                 }
             }

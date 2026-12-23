@@ -1,6 +1,16 @@
 import CryptoKit
 import Foundation
 
+/// Some of the lists on the share are damaged, and nothing was changed.
+public struct ListsUnreadable: Error, CustomStringConvertible, LocalizedError {
+    public var reason: String
+    var backup: String
+    public var description: String {
+        "The lists on the share can't be read (\(reason)). To go on with what is still good, run: turnback rebuild --backup \"\(backup)\""
+    }
+    public var errorDescription: String? { description }
+}
+
 /// One backup: its settings, its catalog on this Mac, and its data files on the share.
 public final class Repository {
     public let config: BackupConfig
@@ -84,6 +94,8 @@ public final class Repository {
             try Disk.writeAtomically(cipher.sealSettings(JSON.encoder(pretty: true).encode(config)), to: Disk.join(config.destination, settingsName))
             try home.save(config)
             if cipher.isOn { try rememberEncrypted(info, home: home, name: config.name) }
+            // So that another one in its place is noticed from the start.
+            try Disk.writeAtomically(JSON.encoder().encode(info), to: home.folder(config.name) + "/repository.json")
         } catch {
             unlink(home.configPath(config.name))
             // Leave nothing half made behind, or trying again would fail. Only what was just
@@ -101,7 +113,8 @@ public final class Repository {
     /// Throws `PasswordNeeded` when it is encrypted and no password was given, and
     /// `ChooseComputer` when it isn't clear which of its computers this Mac is.
     /// `share` is how to connect to it later, if that is known better than by looking at what is connected now.
-    public static func connect(to destination: String, password: String? = nil, as role: Role = .only, share: NetworkShare? = nil, home: Home = Home(),
+    /// Throws `ListsUnreadable` when it is damaged. With `salvaging`, it goes on with what is still good.
+    public static func connect(to destination: String, password: String? = nil, as role: Role = .only, share: NetworkShare? = nil, salvaging: Bool = false, home: Home = Home(),
                                log: (String) -> Void = { _ in }) throws -> Repository {
         let info = try readInfo(destination)
         let cipher = try openCipher(info, password: password, home: home, name: (destination as NSString).lastPathComponent)
@@ -117,7 +130,7 @@ public final class Repository {
         try home.save(config)
         do {
             let repo = try Repository(config, home: home)
-            try repo.rebuild(log: log)
+            try repo.rebuild(salvaging: salvaging, log: log)
             return try repo.take(role)
         } catch {
             // So that connecting can be tried again.
@@ -694,8 +707,9 @@ public final class Repository {
 
     /// Going on without what can't be read is for the user to decide, except when the drive was the problem.
     private func unreadable(_ error: Error) -> Error {
+        if error is ListsUnreadable { return error }
         if let error = error as? BackupError, error.code != nil || error.message.contains("turnback rebuild") { return error }
-        return BackupError("The lists on the share can't be read (\(error)). To go on with what is still good, run: turnback rebuild --backup \"\(config.name)\"")
+        return ListsUnreadable(reason: "\(error)", backup: config.name)
     }
 
     /// Applies every commit after `head`, or everything since the last full list.
@@ -746,12 +760,12 @@ public final class Repository {
 
     /// Replaces this Mac's catalog with what the share says. What still waits on this Mac is
     /// added to that.
-    public func rebuild(log: (String) -> Void = { _ in }) throws {
+    public func rebuild(salvaging: Bool = true, log: (String) -> Void = { _ in }) throws {
         try openShare()
         try lockHere()  // only reads the share, so others can go on
         defer { endWriting() }
         if try catalog.base() != nil { try moveWaitingAside() }
-        try loadFromShare(salvaging: true, log: log)
+        try loadFromShare(salvaging: salvaging, log: log)
         guard isMoved else { return }
         unlock()
         try beginWriting(log: log)
@@ -801,8 +815,8 @@ public final class Repository {
         do {
             let incoming = try Catalog(path: temp).db  // also brings an older one up to date
             guard try incoming.query("PRAGMA integrity_check", [], { $0.text(0) }) == ["ok"],
-                try incoming.number("SELECT count(*) FROM sqlite_master WHERE type NOT IN ('table', 'index') OR sql LIKE 'CREATE VIRTUAL%'") == 0,
-                try incoming.number("SELECT count(*) FROM nodes WHERE name IN ('', '.', '..') OR instr(name, '/') > 0") == 0 else { throw BackupError("it is damaged") }
+                try incoming.number("SELECT count(*) FROM sqlite_master WHERE type NOT IN ('table', 'index') OR ifnull(rootpage, 0) <= 0") == 0,
+                try incoming.number("SELECT count(*) FROM nodes WHERE name IN ('', '.', '..') OR instr(name, '/') > 0 OR instr(name, char(0)) > 0 OR parent >= id") == 0 else { throw BackupError("it is damaged") }
         }
         try catalog.db.run("ATTACH DATABASE ? AS incoming", [.text(temp)])
         defer { try? catalog.db.script("DETACH DATABASE incoming") }

@@ -95,7 +95,7 @@ connects to it by itself from then on. Give the app, or your terminal, **Full Di
 | `verify` | Read the backup and check it. `--sample 5` checks a random 5% |
 | `cleanup` | Delete versions that are too old and free their space. `--dry-run` works here too |
 | `status` | Show backups and when they last ran |
-| `connect <folder>` | Use an existing backup on this Mac: `--add --source <folder>` as one more computer, `--replace <name>` in place of one |
+| `connect <folder>` | Use an existing backup on this Mac: `--add --source <folder>` as one more computer, `--replace <name>` in place of one. When it is damaged, `--salvage` goes on without what can't be read |
 | `password` | Change the password of the backup |
 | `login` | Save the user name and password of the network drive |
 | `rebuild` | Load this Mac's catalog again from the share |

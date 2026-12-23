@@ -313,6 +313,8 @@ final class Catalog {
     func apply(_ e: Entry) throws {
         if let n = e.node {
             guard Self.isName(n.name) else { throw BackupError("Damaged list: “\(n.name)” can't be the name of a file") }
+            // A folder is always there before what is in it. So nothing can be inside itself, and every way up ends.
+            guard n.id > 0, n.parent < n.id else { throw BackupError("Damaged list: item \(n.id) can't be in \(n.parent)") }
             try db.run("INSERT OR REPLACE INTO nodes VALUES(?,?,?)", [.int(n.id), .int(n.parent), .text(n.name)])
         }
         if let o = e.object {

@@ -26,7 +26,9 @@ final class SecurityTests: XCTestCase {
 
     func testCatalogWithWrongNamesOrViewsIsRefused() throws {
         for change in ["UPDATE nodes SET name='../x' WHERE name='file'", "ALTER TABLE runs RENAME TO other; CREATE VIEW runs AS SELECT * FROM other",
-                       "CREATE TRIGGER t AFTER INSERT ON meta BEGIN DELETE FROM nodes; END"] {
+                       "CREATE TRIGGER t AFTER INSERT ON meta BEGIN DELETE FROM nodes; END", "CREATE /**/ VIRTUAL TABLE v USING fts5(x)",
+                       "UPDATE nodes SET name='a' || char(0) || 'b' WHERE name='file'", "UPDATE nodes SET parent=id WHERE name='file'",
+                       "UPDATE nodes SET parent=(SELECT max(id) FROM nodes) WHERE id=(SELECT max(id)-1 FROM nodes)"] {
             let s = try Sandbox()
             s.password = nil
             try s.write("file", "contents")
@@ -147,6 +149,71 @@ final class SecurityTests: XCTestCase {
         try s.backup()
         try s.backup()
         try s.assertRestores()
+    }
+
+    func testNothingCanBeInsideItself() throws {
+        let s = try Sandbox()
+        _ = try s.create()
+        let catalog = try s.open().catalog
+        try catalog.apply(Entry(node: .init(id: 10, parent: 0, name: "a")))
+        try catalog.apply(Entry(node: .init(id: 11, parent: 10, name: "b")))
+        for (id, parent) in [(10, 11), (10, 10), (0, -1), (-1, -2)] as [(Int64, Int64)] {
+            XCTAssertThrowsError(try catalog.apply(Entry(node: .init(id: id, parent: parent, name: "x"))), "\(id) in \(parent)")
+        }
+    }
+
+    func testCatalogThatFillsTheDisk() throws {
+        let s = try Sandbox(), plain = s.root + "/plain", packed = s.root + "/packed", out = s.root + "/out"
+        let f = try File(plain, O_WRONLY | O_CREAT)
+        for _ in 0..<100 { try f.write(Data(count: 1 << 20)) }
+        try Zstd.compressFile(from: plain, to: packed)
+        XCTAssertThrowsError(try Zstd.decompressFile(from: packed, to: out))
+        XCTAssertLessThanOrEqual(try Disk.status(out).st_size, 80 << 20)
+        try Zstd.decompressFile(from: packed, to: out, limit: 100 << 20)
+        XCTAssertEqual(try Disk.status(out).st_size, 100 << 20, "also when it ends with a full buffer")
+    }
+
+    func testTrailerWithTheHighestNumber() {
+        let id = UUID()
+        func read(_ sequence: Int64) -> Trailer? { Trailer(Trailer(repository: id, sequence: sequence, commitOffset: 1, ownOffset: 2).encoded(), repository: id, at: 2) }
+        XCTAssertEqual(read(7)?.sequence, 7)
+        XCTAssertNil(read(.max))
+        XCTAssertNil(read(-1))
+    }
+
+    /// A new Mac doesn't know what is missing, and its next backup would make that so for all of them.
+    func testConnectingToADamagedBackupAsksFirst() throws {
+        let s = try Sandbox()
+        try s.write("first", "1")
+        _ = try s.create()
+        try s.backup()
+        try s.write("second", "2")
+        try s.backup()
+        let lost = try s.open().catalog.head().commit
+        try s.write("third", "3")
+        try s.backup()
+        unlink(s.destination + "/catalog")
+        try s.damage(s.destination + "/data-0001", at: lost.offset + 80)
+        let home = Home(path: s.root + "/home2"), before = try s.sizes(s.destination)
+        func connect(_ salvaging: Bool) throws -> Repository {
+            try Repository.connect(to: s.destination, password: s.password, as: .new(sources: [s.source]), salvaging: salvaging, home: home)
+        }
+        XCTAssertThrowsError(try connect(false)) { XCTAssertTrue($0 is ListsUnreadable, "\($0)") }
+        XCTAssertEqual(try s.sizes(s.destination), before)
+        XCTAssertNoThrow(try connect(true))
+    }
+
+    func testAnotherBackupBeforeTheFirstOne() throws {
+        let s = try Sandbox()
+        s.password = nil
+        try s.write("file", "contents")
+        _ = try s.create()
+        let other = try Sandbox()
+        other.password = nil
+        _ = try other.create()
+        try FileManager.default.removeItem(atPath: s.destination)
+        try FileManager.default.moveItem(atPath: other.destination, toPath: s.destination)
+        XCTAssertThrowsError(try s.backup()) { XCTAssertTrue("\($0)".contains("another backup"), "\($0)") }
     }
 
     func testLeavingWithoutFiles() throws {

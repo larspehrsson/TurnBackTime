@@ -368,6 +368,9 @@ struct ConnectSheet: View {
     @State private var replaced: Int64?
     @State private var folders = FolderSelection()
     @State private var followLinks = false
+    /// Why some of it can't be read, and whether to go on without that.
+    @State private var damage: String?
+    @State private var salvaging = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -377,6 +380,11 @@ struct ConnectSheet: View {
             }
             if busy { HStack { ProgressView().controlSize(.small); Text("Loading the catalog…") } }
             if let problem { Text(problem).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+            if let damage {
+                Text("A part of this backup is damaged (\(damage)). Without it, some files or older versions will be missing, and this Mac's first backup makes that so for every computer in it. If another Mac uses this backup, look there first.")
+                    .foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                Button("Go On Without It") { (self.damage, salvaging) = (nil, true); connect(role) }.disabled(busy)
+            }
             if let login, !login.tested {
                 Text("The network password wasn't tested, because this Mac is connected to \(login.share.host) already. You can test it later under “Connection…”.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -425,11 +433,11 @@ struct ConnectSheet: View {
 
     private func connect(_ role: Role) {
         busy = true
-        problem = nil
-        let home = model.home, password = needsPassword ? password : nil, path = path, login = login
+        (problem, damage) = (nil, nil)
+        let home = model.home, password = needsPassword ? password : nil, path = path, login = login, salvaging = salvaging
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Result {
-                let name = try Repository.connect(to: path, password: password, as: role, share: login?.share.matching(path, at: login!.point), home: home).config.name
+                let name = try Repository.connect(to: path, password: password, as: role, share: login?.share.matching(path, at: login!.point), salvaging: salvaging, home: home).config.name
                 if let login { try home.saveNetworkPassword(login.password, for: login.share) }
                 return name
             }
@@ -441,6 +449,7 @@ struct ConnectSheet: View {
                     dismiss()
                 case .failure(is PasswordNeeded): needsPassword = true
                 case .failure(let choice as ChooseComputer): computers = choice.computers
+                case .failure(let lists as ListsUnreadable): damage = lists.reason
                 case .failure(let error): problem = "\(error)"
                 }
             }

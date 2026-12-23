@@ -711,13 +711,14 @@ public final class Backup {
         // If it changed while being read, this copy may mix old and new. It is saved with the
         // old date, so the next backup reads it again.
         var now = stat()
-        if lstat(file.path, &now) == 0, now.modified != file.info.modified || now.st_size != file.info.st_size || file.size != file.info.st_size {
+        let isMixed = lstat(file.path, &now) == 0 && (now.modified != file.info.modified || now.st_size != file.info.st_size || file.size != file.info.st_size)
+        if isMixed {
             warn("\(file.path) changed while it was being backed up. The next backup will read it again")
         }
         let metadata = try file.metadata.map { try store([$0])[0] }
         let isNew = try save(node: file.node, previous: file.previous, kind: .file, info: file.info, size: file.size,
                              metadata: metadata, chunks: file.chunks)
-        if isNew { try keepCopies(file, metadata: metadata) }
+        if isNew && !isMixed { try keepCopies(file, metadata: metadata) }
     }
 }
 

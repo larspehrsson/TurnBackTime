@@ -320,6 +320,7 @@ struct Connect: ParsableCommand {
     @Flag(help: "Add this Mac to the computers in the backup. Needs --source.") var add = false
     @Option(name: [.short, .customLong("source")], help: "With --add: folder to back up. Can be repeated.") var sources: [String] = []
     @Option(help: "Go on as this computer, which can't back up any more after that.") var replace: String?
+    @Flag(help: "When the backup is damaged: go on without what can't be read.") var salvage = false
 
     func validate() throws {
         if add == sources.isEmpty { throw ValidationError("Use --add together with --source.") }
@@ -328,10 +329,15 @@ struct Connect: ParsableCommand {
 
     func run() throws {
         var password: String?
-        func connect(_ role: Role) throws -> Repository {
-            do { return try Repository.connect(to: fullPath(path), password: password, as: role, log: note) } catch is PasswordNeeded {
+        func unlock(_ role: Role) throws -> Repository {
+            do { return try Repository.connect(to: fullPath(path), password: password, as: role, salvaging: salvage, log: note) } catch is PasswordNeeded {
                 password = try Password.ask("Password of this backup: ")
-                return try Repository.connect(to: fullPath(path), password: password, as: role, log: note)
+                return try Repository.connect(to: fullPath(path), password: password, as: role, salvaging: salvage, log: note)
+            }
+        }
+        func connect(_ role: Role) throws -> Repository {
+            do { return try unlock(role) } catch let e as ListsUnreadable {
+                throw BackupError("A part of this backup is damaged (\(e.reason)). If another computer uses it, look there first. To go on without what can't be read, which its next backup makes so for every computer: --salvage")
             }
         }
         let repo: Repository

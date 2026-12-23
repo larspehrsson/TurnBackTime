@@ -126,7 +126,8 @@ final class SafetyTests: XCTestCase {
         XCTAssertFalse(try s.open().verify().problems.isEmpty)
         try forgetMac(s)
         unlink(s.destination + "/catalog")
-        _ = try s.connect()
+        XCTAssertThrowsError(try s.connect()) { XCTAssertTrue($0 is ListsUnreadable, "\($0)") }
+        _ = try Repository.connect(to: s.destination, password: s.password, salvaging: true, home: s.home)
         for i in [0, 1, 3, 4] {
             XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: s.restore("file\(i)").0)), try Data(contentsOf: URL(fileURLWithPath: s.source + "/file\(i)")))
         }

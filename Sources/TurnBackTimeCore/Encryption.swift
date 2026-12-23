@@ -258,7 +258,7 @@ struct FileKeyStore: KeyStore {
     func read(_ account: String) throws -> Data? { FileManager.default.contents(atPath: file(account)) }
 
     func save(_ data: Data, as account: String, label: String) throws {
-        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try Disk.writeAtomically(data, to: file(account))
     }
 
