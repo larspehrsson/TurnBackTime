@@ -174,11 +174,14 @@ private struct BottomBar: View {
                 Text("Not backed up yet").foregroundStyle(.secondary)
             }
             Spacer()
-            if case .backup = backup.work {
-                Button(backup.stopping ? "Stopping…" : "Stop") { backup.stopBackup() }.disabled(backup.stopping)
-            } else {
-                Button("Back Up Now") { backup.backUp() }.buttonStyle(.borderedProminent).disabled(backup.isBusy)
+            Group {
+                if case .backup = backup.work {
+                    Button(backup.stopping ? "Stopping…" : "Stop") { backup.stopBackup() }.disabled(backup.stopping)
+                } else {
+                    Button("Back Up Now") { backup.backUp() }.buttonStyle(.borderedProminent).disabled(backup.isBusy)
+                }
             }
+            .fixedSize()  // or the text, which goes first, leaves no room for what it says
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 11)
