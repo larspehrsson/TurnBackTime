@@ -46,6 +46,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.servicesProvider = self
+        // After an update, macOS otherwise keeps to what the old version said about the actions in Finder.
+        NSUpdateDynamicServices()
         Updater.shared.isBusy = { [weak self] in self?.isBusy ?? false }
         Updater.shared.start()
     }
