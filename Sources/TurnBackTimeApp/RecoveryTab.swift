@@ -20,20 +20,18 @@ struct RecoveryTab: View {
         VStack(spacing: 0) {
             HStack(spacing: 14) {
                 if !backup.others.isEmpty {
-                    Picker("Computer:", selection: $backup.viewing) {
+                    menu("Computer:", $backup.viewing, showing: backup.others.first { $0.id == backup.viewing }?.name ?? "This Mac") {
                         Text("This Mac").tag(Int64?.none)
                         Divider()
                         ForEach(backup.others) { Text($0.name).tag(Int64?.some($0.id)) }
                     }
-                    .fixedSize()
                 }
                 TextField("Search for a file or folder", text: $search).textFieldStyle(.roundedBorder)
-                Picker("Show:", selection: $moment) {
-                    Text("Everything, also deleted files").tag(Moment.everything)
+                menu("Show:", $moment, showing: title(moment)) {
+                    Text(title(.everything)).tag(Moment.everything)
                     Divider()
-                    ForEach(backup.browsedRuns, id: \.id) { Text("As it was \(Format.date($0.finished))").tag(Moment.run($0.id)) }
+                    ForEach(backup.browsedRuns, id: \.id) { Text(title(.run($0.id))).tag(Moment.run($0.id)) }
                 }
-                .fixedSize()
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 11)
@@ -59,6 +57,21 @@ struct RecoveryTab: View {
         .onChange(of: backup.viewing) { moment = .everything; selected = [] }
         .onAppear { backup.checkDrive() }
         .sheet(item: $backup.showing) { VersionsSheet(backup: backup, path: $0.path) }
+    }
+
+    private func title(_ moment: Moment) -> String {
+        guard case .run(let id) = moment, let run = backup.browsedRuns.first(where: { $0.id == id }) else { return "Everything, also deleted files" }
+        return "As it was \(Format.date(run.finished))"
+    }
+
+    /// A menu as wide as what it shows. The text sets the width and not the menu itself: in a window
+    /// that opens at the size it had before, macOS measures the menu while it is still empty.
+    private func menu(_ label: String, _ selection: Binding<some Hashable>, showing title: String, @ViewBuilder items: () -> some View) -> some View {
+        HStack(spacing: 8) {
+            Text(label).fixedSize()
+            Text(title).fixedSize().hidden().padding(.leading, 10).padding(.trailing, 26).padding(.vertical, 3)
+                .overlay { Picker(label, selection: selection, content: items).labelsHidden() }
+        }
     }
 
     private var selection: String {
