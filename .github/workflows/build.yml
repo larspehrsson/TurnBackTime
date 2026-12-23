@@ -2,7 +2,7 @@ name: Build
 
 # Tests every push and pull request, and publishes the app:
 #   - push to main   -> the "latest" release. Installed copies update from it
-#   - push a v* tag  -> a release of its own, such as v1.0.0 -> "UltraBackup 1.0.0"
+#   - push a v* tag  -> a release of its own, such as v1.0.0 -> "TurnBackTime 1.0.0"
 #   - pull requests  -> nothing is published. The app is attached to the run, without a certificate
 #
 # Actions are pinned to commits (version in a comment): this job has the Apple signing keys.
@@ -97,8 +97,8 @@ jobs:
         run: |
           scripts/build-app.sh
           scripts/package.sh
-          lipo -archs build/UltraBackup.app/Contents/MacOS/UltraBackup build/UltraBackup.app/Contents/Helpers/ultrabackup || true
-          if [ "${RELEASE:-}" = 1 ]; then spctl --assess --type execute --verbose build/UltraBackup.app; fi
+          lipo -archs build/TurnBackTime.app/Contents/MacOS/TurnBackTime build/TurnBackTime.app/Contents/Helpers/turnback || true
+          if [ "${RELEASE:-}" = 1 ]; then spctl --assess --type execute --verbose build/TurnBackTime.app; fi
 
       # What installed copies read: the newest version, what changed, and the signature of the ZIP.
       - name: Describe the update
@@ -106,7 +106,7 @@ jobs:
         env:
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
         run: |
-          zip="UltraBackup-$VERSION.zip"
+          zip="TurnBackTime-$VERSION.zip"
           signature="$(printf '%s' "$SPARKLE_PRIVATE_KEY" | .build/artifacts/sparkle/Sparkle/bin/sign_update --ed-key-file - "dist/$zip")"
           range=-1; if git rev-parse -q --verify refs/tags/latest > /dev/null; then range="refs/tags/latest..HEAD"; fi
           git log --no-merges --format='%s' $range > "$RUNNER_TEMP/changes.txt"
@@ -116,7 +116,7 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
             <channel>
-              <title>UltraBackup</title>
+              <title>TurnBackTime</title>
               <item>
                 <title>Version $VERSION</title>
                 <pubDate>$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S +0000')</pubDate>
@@ -133,7 +133,7 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: UltraBackup-${{ env.VERSION }}
+          name: TurnBackTime-${{ env.VERSION }}
           path: dist/*
           if-no-files-found: error
           retention-days: 14
@@ -143,10 +143,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          notes="Open the DMG and drag UltraBackup to Applications. It updates itself from then on. Built from ${GITHUB_SHA:0:7}.
+          notes="Open the DMG and drag TurnBackTime to Applications. It updates itself from then on. Built from ${GITHUB_SHA:0:7}.
 
           $(sed 's/^/- /' "$RUNNER_TEMP/changes.txt")"
-          gh release view latest > /dev/null 2>&1 || gh release create latest --target "$GITHUB_SHA" --title "UltraBackup" --notes "$notes"
+          gh release view latest > /dev/null 2>&1 || gh release create latest --target "$GITHUB_SHA" --title "TurnBackTime" --notes "$notes"
           old="$(gh release view latest --json assets --jq '.assets[].name')"
           gh release upload latest dist/*.zip dist/*.dmg --clobber
           # The description last, once what it points to is there. Then the old files can go.
@@ -155,7 +155,7 @@ jobs:
             [ -e "dist/$name" ] || gh release delete-asset latest "$name" --yes
           done
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/latest" -f sha="$GITHUB_SHA" -F force=true > /dev/null
-          gh release edit latest --latest --title "UltraBackup $VERSION" --notes "$notes"
+          gh release edit latest --latest --title "TurnBackTime $VERSION" --notes "$notes"
           # GitHub shows when a release was first published. Publishing it again makes that today.
           gh release edit latest --draft=true > /dev/null || true
           gh release edit latest --draft=false --latest
@@ -166,7 +166,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 \
-            || gh release create "$GITHUB_REF_NAME" --verify-tag --latest=false --title "UltraBackup $VERSION" --generate-notes
+            || gh release create "$GITHUB_REF_NAME" --verify-tag --latest=false --title "TurnBackTime $VERSION" --generate-notes
           gh release upload "$GITHUB_REF_NAME" dist/*.zip dist/*.dmg --clobber
 
       - name: Remove the keys

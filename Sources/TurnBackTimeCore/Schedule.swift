@@ -1,0 +1,199 @@
+import Foundation
+import IOKit.ps
+
+/// When a backup runs by itself.
+public struct Schedule: Codable, Equatable {
+    public enum Kind: String, Codable, CaseIterable { case hours, daily, twiceDaily, weekly, monthly }
+
+    public var kind = Kind.hours
+    /// For `hours`: every so many hours, counted from midnight.
+    public var hours = 4
+    /// Minutes after midnight. The second one is for `twiceDaily`.
+    public var time = 12 * 60
+    public var secondTime = 18 * 60
+    /// 1 is Sunday, as in Calendar.
+    public var weekdays: Set<Int> = [2]
+    /// In a shorter month, the last day.
+    public var monthDay = 1
+    public var onlyOnPower = false
+    /// How often to try again after a failure, and how long to wait first.
+    public var retries = 5
+    public var retryMinutes = 5
+    /// When it was set. Times before that don't count as missed.
+    public var since = Date()
+
+    public init() {}
+
+    func validate() throws {
+        guard (1...24).contains(hours), (0..<1440).contains(time), (0..<1440).contains(secondTime), (1...31).contains(monthDay),
+            weekdays.allSatisfy((1...7).contains), retries >= 0, retryMinutes >= 1 else { throw BackupError("The schedule isn't valid") }
+        guard kind != .weekly || !weekdays.isEmpty else { throw BackupError("Choose at least one day of the week") }
+    }
+
+    private func times(on day: Date, _ calendar: Calendar) -> [Date] {
+        var minutes: [Int]
+        switch kind {
+        case .hours: minutes = stride(from: 0, to: 24, by: hours).map { $0 * 60 }
+        case .daily: minutes = [time]
+        case .twiceDaily: minutes = [time, secondTime]
+        case .weekly: minutes = weekdays.contains(calendar.component(.weekday, from: day)) ? [time] : []
+        case .monthly:
+            let last = calendar.range(of: .day, in: .month, for: day)?.count ?? 31
+            minutes = calendar.component(.day, from: day) == min(monthDay, last) ? [time] : []
+        }
+        // By the clock and not by adding seconds, so that summer time doesn't move them.
+        return minutes.compactMap { calendar.date(bySettingHour: $0 / 60, minute: $0 % 60, second: 0, of: day) }
+    }
+
+    /// The last time it should have run.
+    public func latest(before now: Date, calendar: Calendar = .current) -> Date? {
+        for back in 0...62 {
+            guard let day = calendar.date(byAdding: .day, value: -back, to: calendar.startOfDay(for: now)) else { continue }
+            if let t = times(on: day, calendar).filter({ $0 <= now }).max() { return t }
+        }
+        return nil
+    }
+
+    public func next(after now: Date, calendar: Calendar = .current) -> Date? {
+        for ahead in 0...62 {
+            guard let day = calendar.date(byAdding: .day, value: ahead, to: calendar.startOfDay(for: now)) else { continue }
+            if let t = times(on: day, calendar).filter({ $0 > now }).min() { return t }
+        }
+        return nil
+    }
+
+    /// Whether to start now. This looks back instead of waiting for an exact moment, so a time
+    /// at which the Mac was asleep or off is made up for. A backup to this Mac is enough while
+    /// the drive is away. When it is back, that still has to be copied.
+    func isDue(_ now: Date, attempts: [Activity], away: Bool = false, calendar: Calendar = .current) -> Bool {
+        if !away, let last = attempts.lastIndex(where: { $0.error == nil }), attempts[last].offline == true,
+            shouldTry(now, after: Array(attempts[(last + 1)...])) { return true }
+        guard let slot = latest(before: now, calendar: calendar), slot >= since else { return false }
+        return shouldTry(now, after: attempts.filter { $0.finished >= slot })
+    }
+
+    private func shouldTry(_ now: Date, after attempts: [Activity]) -> Bool {
+        let tried = attempts.filter { $0.cause != .interrupted }
+        // Done, or stopped by the user, who doesn't want it to start again five minutes later.
+        if tried.contains(where: { $0.error == nil || $0.cancelled }) { return false }
+        let failures = tried.filter { $0.cause != .unreachable && $0.cause != .busy }
+        if failures.count > retries { return false }
+        guard let last = failures.map(\.finished).max() else { return true }
+        return now >= last + Double(retryMinutes) * 60
+    }
+}
+
+/// Runs what is due. macOS starts this every five minutes; most of the time there is nothing to do.
+public enum Scheduler {
+    public struct Failure {
+        public var backup: String
+        public var title: String
+        public var message: String
+    }
+
+    /// `cancelled` tells whether to stop, and why. `outdated` tells that the app was replaced by an
+    /// update since this process started. macOS then no longer gives it the keys, so the next backup
+    /// is left to the new version, which starts within five minutes. One that runs already has them.
+    /// Returns failures that the user should hear about.
+    public static func run(home: Home = Home(), now: () -> Date = Date.init, onBattery: Bool = isOnBattery, outdated: () -> Bool = { false },
+                           cancelled: @escaping () -> Activity.Cause? = { nil }) -> [Failure] {
+        var failures: [Failure] = []
+        for name in home.names() {
+            guard cancelled() == nil, !outdated() else { break }
+            guard let config = try? home.load(name), let schedule = config.schedule, home.running(name) == nil,
+                !(schedule.onlyOnPower && onBattery) else { continue }
+            let all = home.activities(name)
+            guard schedule.isDue(now(), attempts: all) else { continue }
+            do {
+                let repo = try Repository(config, home: home)
+                let away = repo.unreachable()
+                if let away {
+                    // Away from home, or the drive is off. Tried again every time.
+                    guard schedule.isDue(now(), attempts: all, away: true) else { continue }
+                    let last = all.last { $0.error == nil && $0.offline != true }?.finished ?? schedule.since
+                    let days = daysSince(last, now()), before = all.last.map { daysSince(last, $0.finished) } ?? 0
+                    let isNews = days >= 3 && days > before  // at most once a day
+                    guard try repo.canWorkOffline() else {
+                        let slot = schedule.latest(before: now()) ?? .distantPast
+                        if !all.contains(where: { $0.cause == .unreachable && $0.finished >= slot }) {
+                            var a = Activity(started: now(), finished: now())
+                            a.error = "\(away)"
+                            a.cause = .unreachable
+                            home.add(a, to: name)
+                            if isNews { failures.append(Failure(backup: name, title: title(name), message: "Not backed up for \(days) days. \(away)")) }
+                        }
+                        continue
+                    }
+                    if isNews {
+                        failures.append(Failure(backup: name, title: "“\(name)” is waiting for its drive",
+                                                message: "The drive hasn't been there for \(days) days. Everything new is only on this Mac until then."))
+                    }
+                }
+                _ = try Backup.run(repo, cancelled: { cancelled() != nil }, cause: cancelled, away: away)
+            } catch {
+                if error is Cancelled || error is Repository.Busy { continue }  // tried again every time
+                // Only when it stops trying. A failure that goes away by itself is no news.
+                let slot = schedule.latest(before: now()) ?? .distantPast
+                let count = home.activities(name).filter { $0.finished >= slot && $0.error != nil && $0.cause == nil }.count
+                if count > schedule.retries { failures.append(Failure(backup: name, title: title(name), message: "\(error)")) }
+            }
+        }
+        return failures
+    }
+
+    private static func title(_ name: String) -> String { "“\(name)” wasn't backed up" }
+    private static func daysSince(_ start: Date, _ now: Date) -> Int { Int(now.timeIntervalSince(start) / 86400) }
+
+    public static var isOnBattery: Bool {
+        guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue() else { return false }
+        return IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue() as String? == kIOPMBatteryPowerKey
+    }
+}
+
+/// A backup that is running, written down so that the app can show what a scheduled one does.
+public struct Running: Codable {
+    public var process: Int32
+    public var started: Date
+    public var filesSeen = 0
+    public var bytesRead: Int64 = 0
+    public var bytesStored: Int64 = 0
+    public var offline = false
+    public var copied: Int64 = 0
+    public var toCopy: Int64 = 0
+
+    /// Whether another process of ours is really still there. After a crash, its number may be
+    /// somebody else's by now.
+    var isAlive: Bool {
+        var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        guard proc_pidpath(process, &path, UInt32(path.count)) > 0 else { return false }
+        let name = (String(cString: path) as NSString).lastPathComponent.lowercased()
+        return name.hasPrefix("turnback") || process == getpid()
+    }
+
+    /// Asks it to stop, as the user would.
+    public func stop() { if isAlive && process != getpid() { kill(process, SIGINT) } }
+}
+
+extension Home {
+    private func runningPath(_ name: String) -> String { folder(name) + "/running.json" }
+
+    /// The backup that is running now, in whatever process.
+    public func running(_ name: String) -> Running? {
+        guard let data = FileManager.default.contents(atPath: runningPath(name)), let r = try? JSON.decoder().decode(Running.self, from: data) else { return nil }
+        return r.isAlive ? r : nil
+    }
+
+    /// Only for showing, so problems with it are ignored.
+    func setRunning(_ running: Running?, _ name: String) {
+        guard let running else { unlink(runningPath(name)); return }
+        let temp = runningPath(name) + ".tmp"
+        guard let data = try? JSON.encoder().encode(running), FileManager.default.createFile(atPath: temp, contents: data) else { return }
+        rename(temp, runningPath(name))
+    }
+
+    /// Changes whenever something is added to the activity log.
+    public func activityStamp(_ name: String) -> Int64 {
+        var s = stat()
+        return stat(folder(name) + "/activity.jsonl", &s) == 0 ? s.st_size : 0
+    }
+}

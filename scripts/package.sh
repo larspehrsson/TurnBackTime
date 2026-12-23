@@ -1,12 +1,12 @@
 #!/bin/sh
-# Makes dist/UltraBackup-<version>.zip, for updates, and .dmg, for installing, from
-# build/UltraBackup.app.
+# Makes dist/TurnBackTime-<version>.zip, for updates, and .dmg, for installing, from
+# build/TurnBackTime.app.
 #
 # Apple notarizes both when NOTARY_KEY_PATH, NOTARY_KEY_ID and NOTARY_ISSUER are set (a key from App
 # Store Connect), or NOTARY_PROFILE (made with: xcrun notarytool store-credentials).
 set -eu
 cd "$(dirname "$0")/.."
-app=build/UltraBackup.app
+app=build/TurnBackTime.app
 version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")"
 temp="$(mktemp -d)"
 trap 'rm -rf "$temp"' EXIT
@@ -33,15 +33,15 @@ if [ $# -gt 0 ]; then
   notarize "$temp/app.zip" "$@"
   xcrun stapler staple "$app"
 fi
-ditto -c -k --sequesterRsrc --keepParent "$app" "dist/UltraBackup-$version.zip"
+ditto -c -k --sequesterRsrc --keepParent "$app" "dist/TurnBackTime-$version.zip"
 
 mkdir "$temp/dmg"
-ditto "$app" "$temp/dmg/UltraBackup.app"
+ditto "$app" "$temp/dmg/TurnBackTime.app"
 ln -s /Applications "$temp/dmg/Applications"
-dmg="dist/UltraBackup-$version.dmg"
+dmg="dist/TurnBackTime-$version.dmg"
 # On GitHub's machines, something else sometimes holds on to the new disk image for a moment.
 for attempt in 1 2 3; do
-  if hdiutil create -quiet -volname UltraBackup -srcfolder "$temp/dmg" -ov -format UDZO "$dmg"; then break; fi
+  if hdiutil create -quiet -volname TurnBackTime -srcfolder "$temp/dmg" -ov -format UDZO "$dmg"; then break; fi
   [ "$attempt" -lt 3 ] || exit 1
   sleep 5
 done

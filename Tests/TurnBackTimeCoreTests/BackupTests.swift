@@ -1,0 +1,234 @@
+import XCTest
+@testable import TurnBackTimeCore
+
+final class BackupTests: XCTestCase {
+    func testEverythingAboutFilesSurvives() throws {
+        let s = try Sandbox()
+        try s.write("empty", "")
+        try s.write("small.txt", "hello")
+        try s.write("æøå/日本語 – file.txt", "unicode")
+        try s.write("random.bin", random(9_000_001))
+        try s.write("text.log", String(repeating: "the same line\n", count: 700_000))
+        try s.write("exact-chunk", random(Backup.chunkSize))
+        try FileManager.default.createDirectory(atPath: s.source + "/empty folder", withIntermediateDirectories: true)
+        symlink("small.txt", s.source + "/link")
+        symlink("/does/not/exist", s.source + "/broken link")
+        try s.write("tagged", "x")
+        ExtendedMetadata(attributes: ["com.apple.metadata:_kMDItemUserTags": random(200), "com.apple.ResourceFork": random(300_000), "user.empty": Data()]).apply(to: s.source + "/tagged").forEach { XCTFail($0) }
+        try s.write("acl", "x")
+        try Sandbox.shell("/bin/chmod", "+a", "everyone deny delete", s.source + "/acl")
+        try s.write("script.sh", "#!/bin/sh")
+        chmod(s.source + "/script.sh", 0o755)
+        try s.write("locked", "x")
+        try s.write("readonly/inside", "x")
+        XCTAssertTrue(FileTimes.set(s.source + "/small.txt", modified: 1_000_000_123_456_789, born: 900_000_000_000_000_000 / 1000))
+        try Sandbox.shell("/usr/bin/chflags", "hidden", s.source + "/empty")
+        try Sandbox.shell("/usr/bin/chflags", "uchg", s.source + "/locked")
+        chmod(s.source + "/readonly", 0o555)
+        _ = try s.create()
+        let r = try s.backup()
+        XCTAssertEqual(r.warnings, [])
+        XCTAssertEqual(r.newFiles, 13)
+        try s.assertRestores()
+        let again = try s.backup()
+        XCTAssertEqual([again.newFiles, again.changedFiles, again.removedFiles, again.unchangedFiles], [0, 0, 0, 13])
+        XCTAssertTrue(try s.open().verify().problems.isEmpty)
+    }
+
+    func testSparseFileStaysSmall() throws {
+        let s = try Sandbox()
+        try s.write("disk.img", random(100))
+        XCTAssertEqual(truncate(s.source + "/disk.img", 200 << 20), 0)
+        _ = try s.create()
+        XCTAssertLessThan(try s.backup().bytesStored, 1 << 20)
+        let (path, _) = try s.restore("disk.img")
+        XCTAssertEqual(try Disk.status(path).st_size, 200 << 20)
+        XCTAssertLessThan(try Disk.status(path).st_blocks * 512, 20 << 20)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)), try Data(contentsOf: URL(fileURLWithPath: s.source + "/disk.img")))
+    }
+
+    func testVersions() throws {
+        let s = try Sandbox()
+        _ = try s.create()
+        for text in ["one", "two", "three"] { try s.write("a.txt", text); try s.write("other", "same"); try s.backup(); usleep(20_000) }
+        let v = try s.open().versions(of: s.source + "/a.txt")
+        XCTAssertEqual(v.map(\.isCurrent), [true, false, false])
+        for (version, text) in zip(v, ["three", "two", "one"]) {
+            let (path, _) = try s.restore("a.txt", .version(version.id))
+            XCTAssertEqual(try String(contentsOfFile: path, encoding: .utf8), text)
+            let (folder, _) = try s.restore("", .at(version.backedUp.addingTimeInterval(0.005)))
+            XCTAssertEqual(try String(contentsOfFile: folder + "/a.txt", encoding: .utf8), text)
+        }
+        XCTAssertEqual(try s.open().versions(of: s.source + "/other").count, 1, "rewriting the same contents isn't a new version")
+        // Different permissions aren't a new version either, but they are remembered.
+        chmod(s.source + "/a.txt", 0o600)
+        try s.backup()
+        XCTAssertEqual(try s.open().versions(of: s.source + "/a.txt").count, 3)
+        try s.assertRestores()
+        XCTAssertThrowsError(try s.restore("a.txt", .version(9999)))
+        XCTAssertThrowsError(try s.restore("", .at(Date(timeIntervalSince1970: 0))))
+    }
+
+    func testDeletedFilesCanBeFoundAndRestored() throws {
+        let s = try Sandbox()
+        try s.write("dir/keep", "k")
+        try s.write("dir/gone", "g")
+        try s.write("dir/sub/deep", "d")
+        _ = try s.create()
+        try s.backup()
+        try s.delete("dir/gone")
+        XCTAssertEqual(try s.backup().removedFiles, 1)
+        XCTAssertEqual(try s.open().list(s.source + "/dir").filter(\.isDeleted).map(\.name), ["gone"])
+        XCTAssertEqual(try String(contentsOfFile: s.restore("dir/gone").0, encoding: .utf8), "g")
+        try s.assertRestores()
+        try s.delete("dir")
+        XCTAssertEqual(try s.backup().removedFiles, 2)
+        XCTAssertEqual(try Sandbox.snapshot(s.restore("dir").0, dates: false).keys.sorted(), ["", "/keep", "/sub", "/sub/deep"])
+        // A file where a folder was, and back.
+        try s.write("dir", "now a file")
+        try s.backup()
+        try s.assertRestores()
+        try s.delete("dir")
+        try s.write("dir/keep", "again")
+        try s.backup()
+        try s.assertRestores()
+    }
+
+    func testUnreadableIsNotDeleted() throws {
+        let s = try Sandbox()
+        try s.write("dir/a", "a")
+        try s.write("secret", "s")
+        _ = try s.create()
+        try s.backup()
+        chmod(s.source + "/dir", 0)
+        chmod(s.source + "/secret", 0)
+        let r = try s.backup()
+        XCTAssertEqual(r.removedFiles, 0)
+        XCTAssertGreaterThanOrEqual(r.warnings.count, 2)
+        XCTAssertEqual(try String(contentsOfFile: s.restore("dir/a").0, encoding: .utf8), "a")
+        chmod(s.source + "/dir", 0o755)
+        chmod(s.source + "/secret", 0o644)
+        // The whole source gone, as when an external drive is unplugged.
+        rename(s.source, s.root + "/elsewhere")
+        let missing = try s.backup()
+        XCTAssertEqual(missing.removedFiles, 0)
+        XCTAssertEqual(missing.warnings.count, 1)
+        rename(s.root + "/elsewhere", s.source)
+        try s.backup()
+        try s.assertRestores()
+    }
+
+    func testRemovedSourceIsKeptAsDeleted() throws {
+        let s = try Sandbox()
+        try s.write("one/a", "a")
+        try s.write("two/b", "b")
+        s.config.sources = [s.source + "/one", s.source + "/two"]
+        _ = try s.create()
+        XCTAssertEqual(try s.backup().newFiles, 2)
+        s.config.sources = [s.source + "/two"]
+        XCTAssertEqual(try s.backup().removedFiles, 1)
+        XCTAssertEqual(try String(contentsOfFile: s.restore("one/a").0, encoding: .utf8), "a")
+        // Going from a folder to one inside it, and back.
+        s.config.sources = [s.source]
+        try s.backup()
+        try s.assertRestores()
+        s.config.sources = [s.source + "/two"]
+        try s.backup()
+        s.config.sources = [s.source]
+        try s.backup()
+        try s.assertRestores()
+    }
+
+    func testDuplicatesAreStoredOnce() throws {
+        let s = try Sandbox()
+        let big = random(20_000_000)
+        try s.write("a", big)
+        try s.write("b", big)
+        _ = try s.create()
+        let first = try s.backup()
+        XCTAssertLessThan(first.bytesStored, 21_000_000)
+        rename(s.source + "/a", s.source + "/moved")
+        XCTAssertLessThan(try s.backup().bytesStored, 100_000)
+        var changed = big
+        changed[10_000_000] ^= 1
+        try s.write("b", changed)
+        XCTAssertLessThan(try s.backup().bytesStored, 5_000_000, "only the changed piece")
+        try s.assertRestores()
+    }
+
+    func testBackupDoesNotContainItself() throws {
+        let s = try Sandbox()
+        s.config.sources = [s.root]
+        try s.write("a", "a")
+        _ = try s.create()
+        XCTAssertEqual(try s.backup().newFiles, 1)
+        XCTAssertEqual(try s.backup().newFiles, 0)
+    }
+
+    func testRestoreDoesNotOverwriteUnlessAsked() throws {
+        let s = try Sandbox()
+        try s.write("a", "old")
+        try s.write("b", "b")
+        _ = try s.create()
+        try s.backup()
+        try s.write("a", "precious")
+        try s.delete("b")
+        let careful = try Restore.run(s.open(), path: s.source)
+        XCTAssertEqual(careful.skipped, [s.source + "/a"])
+        XCTAssertEqual(careful.restored, 1)
+        XCTAssertEqual(try String(contentsOfFile: s.source + "/a", encoding: .utf8), "precious")
+        XCTAssertEqual(try Restore.run(s.open(), path: s.source, overwrite: true).restored, 2)
+        XCTAssertEqual(try String(contentsOfFile: s.source + "/a", encoding: .utf8), "old")
+        XCTAssertEqual(try Disk.list(s.source), ["a", "b"], "no temporary files left")
+    }
+
+    func testRestoreDoesNotFollowLinks() throws {
+        let s = try Sandbox()
+        try s.write("dir/a", "a")
+        _ = try s.create()
+        try s.backup()
+        try s.delete("dir")
+        try FileManager.default.createDirectory(atPath: s.root + "/outside", withIntermediateDirectories: true)
+        symlink(s.root + "/outside", s.source + "/dir")
+        let r = try Restore.run(s.open(), path: s.source, overwrite: true)
+        XCTAssertEqual(r.failures.count, 1)
+        XCTAssertEqual(try Disk.list(s.root + "/outside"), [])
+    }
+
+    func testDryRunChangesNothing() throws {
+        let s = try Sandbox()
+        try s.write("dir/a", "a")
+        _ = try s.create()
+        XCTAssertEqual(try Backup.run(s.open(), dryRun: true).newFiles, 1)
+        XCTAssertEqual(try s.dataFiles(), [])
+        try s.backup()
+        try s.write("dir/a", "changed")
+        try s.write("dir/new/b", "b")
+        let r = try Backup.run(s.open(), dryRun: true)
+        XCTAssertEqual([r.newFiles, r.changedFiles], [1, 1])
+        XCTAssertEqual(try s.open().versions(of: s.source + "/dir/a").count, 1)
+    }
+
+    func testRegenerableFoldersNeedTheirProjectFile() throws {
+        let s = try Sandbox()
+        for d in ["js", "plain"] { try s.write("\(d)/node_modules/x/index.js", "x"); try s.write("\(d)/build/out", "x") }
+        try s.write("js/package.json", "{}")
+        try s.write("rust/Cargo.toml", "")
+        try s.write("rust/target/debug/x.o", "x")
+        try s.write("art/target/drawing", "x")
+        try s.write("cache/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55\n")
+        try s.write("py/.venv/pyvenv.cfg", "")
+        try s.write("py/env/pyvenv.cfg", "")
+        try s.write("deploy/env/production", "x")
+        _ = try s.create()
+        let r = try s.backup()
+        XCTAssertEqual(r.skippedFolders.map { String($0.dropFirst(s.source.count + 1)) }.sorted(),
+                       ["cache", "js/node_modules", "py/.venv", "py/env", "rust/target"])
+        XCTAssertEqual(try s.open().list(s.source + "/plain").map(\.name), ["build", "node_modules"])
+        XCTAssertEqual(try s.open().list(s.source + "/art").map(\.name), ["target"])
+        XCTAssertEqual(try s.open().list(s.source + "/deploy").map(\.name), ["env"])
+        s.config.skipRegenerable = false
+        try s.backup()
+        try s.assertRestores()
+    }
+}

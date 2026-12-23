@@ -2,11 +2,11 @@
 import PackageDescription
 
 let package = Package(
-    name: "UltraBackup",
+    name: "TurnBackTime",
     platforms: [.macOS(.v14)],
     products: [
-        .library(name: "UltraBackupCore", targets: ["UltraBackupCore"]),
-        .executable(name: "ultrabackup", targets: ["ultrabackup"]),
+        .library(name: "TurnBackTimeCore", targets: ["TurnBackTimeCore"]),
+        .executable(name: "turnback", targets: ["turnback"]),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-argument-parser", from: "1.5.0"),
@@ -16,24 +16,23 @@ let package = Package(
     ],
     targets: [
         .target(
-            name: "UltraBackupCore",
+            name: "TurnBackTimeCore",
             dependencies: [.product(name: "libzstd", package: "zstd")]
         ),
         .executableTarget(
-            name: "ultrabackup",
+            name: "turnback",
             dependencies: [
-                "UltraBackupCore",
+                "TurnBackTimeCore",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ]
         ),
-        // Not called "UltraBackup": on a Mac disk that is the same name as the tool above.
         .executableTarget(
-            name: "UltraBackupApp",
-            dependencies: ["UltraBackupCore", .product(name: "Sparkle", package: "Sparkle")],
+            name: "TurnBackTimeApp",
+            dependencies: ["TurnBackTimeCore", .product(name: "Sparkle", package: "Sparkle")],
             linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
         ),
-        .testTarget(name: "UltraBackupCoreTests", dependencies: ["UltraBackupCore"]),
-        .testTarget(name: "UltraBackupAppTests", dependencies: ["UltraBackupApp"]),
+        .testTarget(name: "TurnBackTimeCoreTests", dependencies: ["TurnBackTimeCore"]),
+        .testTarget(name: "TurnBackTimeAppTests", dependencies: ["TurnBackTimeApp"]),
     ],
     swiftLanguageModes: [.v5]
 )
