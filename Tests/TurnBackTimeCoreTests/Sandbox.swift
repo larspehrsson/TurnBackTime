@@ -17,6 +17,7 @@ final class Sandbox {
 
     init() throws {
         LockedKey.allowWeakForTests = true
+        Repository.diskForTests = (500_000_000_000, 1_000_000_000_000)
         root = Disk.resolve(NSTemporaryDirectory())! + "/turnbacktime-test-\(UUID().uuidString)"
         for d in ["", "/source"] { try FileManager.default.createDirectory(atPath: root + d, withIntermediateDirectories: true) }
         try FileManager.default.createDirectory(atPath: realShare ?? root + "/share", withIntermediateDirectories: true)

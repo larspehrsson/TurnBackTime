@@ -185,8 +185,16 @@ final class WaitingTests: XCTestCase {
         XCTAssertEqual(after.newFiles + after.changedFiles, 1)
         try s.assertRestores()
 
-        // The real calculation: never more than the limit.
-        XCTAssertLessThanOrEqual(try s.open().roomForWaiting(), 10_000_000_000)
+        // The real calculation: never more than the limit, and never the last 10% of the disk.
+        let disk = Repository.diskForTests
+        defer { Repository.diskForTests = disk }
+        for (free, expected) in [(500, 9_900_000_000...10_000_000_000), (101, 1_000_000_000...1_000_000_000), (56, 0...0)] as [(Int64, ClosedRange<Int64>)] {
+            Repository.diskForTests = (free * 1_000_000_000, 1_000_000_000_000)
+            let room = try s.open().roomForWaiting()
+            XCTAssertTrue(expected.contains(room), "\(free) GB free: \(room)")
+        }
+        Repository.diskForTests = nil  // the disk of this Mac, however full that is
+        XCTAssertTrue((0...10_000_000_000).contains(try s.open().roomForWaiting()))
     }
 
     /// Copying is stopped at every kind of moment, and goes on after it.

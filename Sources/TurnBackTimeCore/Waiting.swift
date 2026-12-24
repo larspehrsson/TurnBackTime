@@ -78,11 +78,16 @@ extension Repository {
         if let roomForTests { return roomForTests }
         let copies = (try? Disk.status(WaitingCopies.path(waitingFolder)).st_size) ?? 0
         let left = Int64(config.offlineLimit) * 1_000_000_000 - (try waitingBytes()) - copies
+        let disk = try Self.diskForTests ?? disk()
+        return max(0, min(left, disk.free - disk.total / 10))
+    }
+
+    private func disk() throws -> (free: Int64, total: Int64) {
         let disk = try URL(fileURLWithPath: home.path).resourceValues(forKeys: [
             .volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey, .volumeTotalCapacityKey])
         // The first one counts what macOS clears when needed, as Finder does. Not every disk has it.
         let free = max(disk.volumeAvailableCapacityForImportantUsage ?? 0, Int64(disk.volumeAvailableCapacity ?? 0))
-        return max(0, min(left, free - Int64(disk.volumeTotalCapacity ?? 0) / 10))
+        return (free, Int64(disk.volumeTotalCapacity ?? 0))
     }
 
     /// Whether this version can be restored without the drive.

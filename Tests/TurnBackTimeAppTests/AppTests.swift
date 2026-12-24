@@ -9,6 +9,7 @@ final class AppTests: XCTestCase {
 
     override func setUpWithError() throws {
         LockedKey.allowWeakForTests = true
+        Repository.diskForTests = (500_000_000_000, 1_000_000_000_000)
         root = Disk.resolve(NSTemporaryDirectory())! + "/turnbacktime-app-\(UUID().uuidString)"
         for d in ["source/folder", "share"] { try FileManager.default.createDirectory(atPath: root + "/" + d, withIntermediateDirectories: true) }
     }

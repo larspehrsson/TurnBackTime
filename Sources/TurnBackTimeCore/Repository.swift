@@ -47,6 +47,8 @@ public final class Repository {
     var ignoresLostLock = false
     /// For tests: how much still fits on this Mac.
     var roomForTests: Int64?
+    /// For tests: the disk of this Mac, so that they don't depend on how full it really is.
+    static var diskForTests: (free: Int64, total: Int64)?
 
     private(set) var writer: DataWriter?
     private var listBuffer = Data()
