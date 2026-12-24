@@ -184,7 +184,10 @@ extension Repository {
 
         let total = try waitingBytes()
         if !commits.isEmpty { log("Copying what was waiting on this Mac") }
-        for number in files.keys where number > base.end.file { try Disk.discard(Disk.join(directory, DataFile.name(number))) }
+        for number in files.keys where number > base.end.file {
+            try confirmLock()
+            try Disk.discard(Disk.join(directory, DataFile.name(number)))
+        }
         var done: Int64 = 0
         for commit in commits {
             try copy(from: base.end, to: commit.end) { bytes in
@@ -197,6 +200,8 @@ extension Repository {
             guard try hasArrived(from: base.end, to: commit.end, cancelled: cancelled) else {
                 throw BackupError("What was copied to the drive isn't the same as on this Mac. The next backup copies it again")
             }
+            // Nor when another computer took over just before the last of it, because then it doesn't count.
+            try confirmLock()
             if failBeforeForgettingCopied { throw BackupError("Simulated crash") }
             try transaction { try catalog.setBase(commit) }
             for number in base.end.file..<commit.end.file { unlink(Disk.join(waitingFolder, DataFile.name(number))) }
@@ -224,7 +229,8 @@ extension Repository {
         for (i, part) in parts.enumerated() {
             let source = try File(Disk.join(waitingFolder, part.name), O_RDONLY)
             let path = Disk.join(directory, part.name)
-            if i > 0, Disk.exists(path) { try Disk.discard(path) }
+            try confirmLock()
+            // What was left of an earlier attempt is gone already, so a file that exists is another computer's.
             let target = try File(path, i == 0 ? O_RDWR : O_RDWR | O_CREAT | O_EXCL)
             guard try target.size() >= part.from else { throw BackupError("\(path) is shorter than expected") }
             guard ftruncate(target.fd, part.from) == 0, lseek(target.fd, part.from, SEEK_SET) == part.from
@@ -233,7 +239,7 @@ extension Repository {
             while offset < part.to {
                 let data = try source.read(at: offset, count: Int(min(Self.block, part.to - offset)))
                 guard !data.isEmpty else { throw BackupError("\(source.path) ends too early") }
-                if i == parts.count - 1, offset + Int64(data.count) == part.to { try confirmLock() }
+                try confirmLock()
                 try target.write(data)
                 offset += Int64(data.count)
                 try step(Int64(data.count))

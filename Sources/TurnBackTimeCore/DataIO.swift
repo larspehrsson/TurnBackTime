@@ -12,6 +12,8 @@ final class DataWriter {
 
     /// For tests: pretend the share disappears after this many bytes.
     var failAfterBytes: Int64?
+    /// Throws when this may no longer write, see `Repository.confirmLock`.
+    var mayWrite: () throws -> Void = {}
 
     /// Continues at the end of the last commit. Anything after that point is unfinished work
     /// from an interrupted backup, and is cut off; the caller has checked that it is.
@@ -55,6 +57,7 @@ final class DataWriter {
     func startNewFile() throws {
         try flush()
         try output?.sync()
+        try mayWrite()
         let number = position.file + 1
         output = try File(Disk.join(directory, DataFile.name(number)), O_RDWR | O_CREAT | O_EXCL)
         Disk.syncDirectory(directory)
@@ -64,6 +67,7 @@ final class DataWriter {
 
     func flush() throws {
         guard !buffer.isEmpty, let output else { return }
+        try mayWrite()
         if let limit = failAfterBytes, bytesWritten > limit {
             try output.write(buffer.prefix(buffer.count / 2))
             throw BackupError("Simulated disconnect", code: EIO)

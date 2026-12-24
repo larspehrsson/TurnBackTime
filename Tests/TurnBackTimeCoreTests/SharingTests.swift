@@ -296,7 +296,7 @@ final class SharingTests: XCTestCase {
 
                 let asleep = try a.open()
                 asleep.lockBeat = 1000
-                // With small files it needs a new one, and finds that the other computer has that already.
+                // With small files it needs a new one all the time.
                 asleep.maxFileSize = notices ? 2 << 20 : 1 << 30
                 try a.write("new", random(3_000_000))
                 try asleep.beginWriting { _ in }

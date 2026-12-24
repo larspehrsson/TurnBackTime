@@ -45,6 +45,8 @@ public final class Repository {
     var failAfterMerging = false
     /// As if it fell asleep between looking at the lock and writing.
     var ignoresLostLock = false
+    /// Called when it has just made sure that it has the lock.
+    var lookedAtLock: () -> Void = {}
     /// For tests: how much still fits on this Mac.
     var roomForTests: Int64?
     /// For tests: the disk of this Mac, so that they don't depend on how full it really is.
@@ -384,11 +386,14 @@ public final class Repository {
         // The file that says what this is goes last, so that after an interruption it can be
         // deleted by trying again.
         for name in try Disk.list(directory) where isOurs(name) && name != Self.lockName {
-            try Disk.discard(Disk.join(directory, name))
+            try confirmLock()
+            do { try Disk.discard(Disk.join(directory, name)) } catch where name.hasPrefix(Self.lockName + ".") {
+                // An old lock that is still open somewhere, see `discardLock`. It is empty.
+            }
         }
         unlock()
         try Disk.discard(Disk.join(directory, RepositoryInfo.fileName))
-        let left = try Disk.list(directory)
+        let left = try Disk.list(directory).filter { !$0.hasPrefix(Self.lockName + ".") }
         if left.isEmpty { rmdir(directory) }
         home.keys.delete(info.id.uuidString)
         if let share = config.share { home.dropNetworkPassword(for: share, usedBy: config.name) }
@@ -420,11 +425,24 @@ public final class Repository {
         var errorDescription: String? { description }
     }
 
-    private static func readLock(_ path: String) -> (data: Data, lock: Lock?)? {
-        guard let file = try? File(path, O_RDONLY) else { return nil }
+    /// Nil when there is none.
+    private static func lookAtLock(_ path: String) throws -> (data: Data, lock: Lock?)? {
+        let file: File
+        do { file = try File(path, O_RDONLY) } catch let error as BackupError where error.code == ENOENT { return nil }
         _ = fcntl(file.fd, F_NOCACHE, 1)
-        guard let data = try? file.readUpTo(4096) else { return nil }
+        let data = try file.readUpTo(4096)
         return (data, try? JSON.decoder().decode(Lock.self, from: data))
+    }
+
+    private static func readLock(_ path: String) -> (data: Data, lock: Lock?)? { try? lookAtLock(path) }
+
+    /// Takes a lock away. The computer that it is from can be asleep with the file open: until it
+    /// wakes up, a network drive then doesn't delete it, and doesn't put another file in its place.
+    /// So it gets a name that is used only once, and it is no problem when that one stays.
+    private static func discardLock(_ path: String) throws {
+        let aside = path + ".old-" + UUID().uuidString
+        try Disk.move(path, to: aside)
+        try? Disk.discard(aside)
     }
 
     /// Whether a lock hasn't been touched for a long time. Compares with a new file on the same
@@ -443,7 +461,7 @@ public final class Repository {
         timer.schedule(deadline: .now() + lockBeat, repeating: lockBeat)
         var beat = 0
         timer.setEventHandler {
-            guard Self.readLock(path)?.lock?.token == mine.token else { return }  // lost; the next commit finds out
+            guard Self.readLock(path)?.lock?.token == mine.token else { return }  // lost; the next write finds out
             beat += 1
             var new = mine
             new.beat = beat
@@ -454,13 +472,26 @@ public final class Repository {
         lockTimer = timer
     }
 
+    /// Another computer went on while this one was asleep. A type of its own, because a
+    /// `BackupError` without a code is taken for damaged data.
+    struct LostLock: Error, CustomStringConvertible, LocalizedError {
+        var description: String { "Another computer took over while this Mac was out of reach. The next backup goes on from there" }
+        var errorDescription: String? { description }
+    }
+
     /// If this Mac slept for long, another computer can have gone on. Then nothing that was
-    /// written since the last commit counts.
+    /// written since the last commit counts, and what is on the share now can be the other
+    /// one's. So this comes right before everything that writes to a data file or deletes one,
+    /// and after a commit, before giving up what that replaces.
     func confirmLock() throws {
         guard !isOffline, !ignoresLostLock, let lockToken else { return }
-        guard Self.readLock(Disk.join(directory, Self.lockName))?.lock?.token == lockToken else {
-            throw BackupError("Another computer took over while this Mac was out of reach. The next backup goes on from there")
-        }
+        let path = Disk.join(directory, Self.lockName)
+        // Not in the middle of a beat. A drive that is gone, or can't be read just now, says so
+        // here, and isn't another computer.
+        let there = try lockQueue.sync { try Self.lookAtLock(path) }
+        if there?.lock?.token == lockToken { return lookedAtLock() }
+        if there == nil { _ = try Disk.status(directory) }
+        throw LostLock()
     }
 
     /// Only one backup or cleanup may write at a time, from any computer. A lock that isn't kept
@@ -479,12 +510,12 @@ public final class Repository {
                 try file.write(JSON.encoder().encode(mine))
                 try file.sync()
                 keepLock(share, mine)
-                return
+                return lookedAtLock()
             } catch let error as BackupError where error.code == EEXIST {
                 guard let (data, other) = Self.readLock(share) else { continue }  // gone just now
                 // We hold the lock on this Mac, so a lock from this Mac is left over from a crash.
                 if other?.machine == mine.machine {
-                    try explainingRefusal(to: "write to") { try Disk.discard(share) }
+                    try explainingRefusal(to: "write to") { try Self.discardLock(share) }
                     continue
                 }
                 guard other?.beat != nil, isAbandoned(share) else {
@@ -498,8 +529,12 @@ public final class Repository {
                     renamex_np(aside, share, UInt32(RENAME_EXCL))
                     continue
                 }
-                try Disk.discard(aside)
                 tookOver = true
+                // Not being able to delete it is no problem, see `discardLock`. Later it can be.
+                try? Disk.discard(aside)
+                for name in (try? Disk.list(directory)) ?? [] where name.hasPrefix(Self.lockName + ".old-") && name.hasSuffix(".tmp") {
+                    try? Disk.remove(Disk.join(directory, name))
+                }
             }
         }
         throw BackupError("Can't lock the backup")
@@ -535,7 +570,7 @@ public final class Repository {
         lockTimer = nil
         lockQueue.sync {}  // not in the middle of a beat
         let share = Disk.join(directory, Self.lockName)
-        if let lockToken, Self.readLock(share)?.lock?.token == lockToken { try? Disk.discard(share) }
+        if let lockToken, Self.readLock(share)?.lock?.token == lockToken { try? Self.discardLock(share) }
         lockToken = nil
         localLock = nil
     }
@@ -543,7 +578,7 @@ public final class Repository {
     public func forceUnlock() throws {
         try openShare()
         let path = Disk.join(directory, Self.lockName)
-        if Disk.exists(path) { try Disk.discard(path) }
+        if Disk.exists(path) { try Self.discardLock(path) }
     }
 
     // MARK: Starting and ending a write
@@ -573,10 +608,15 @@ public final class Repository {
         // Data files past the last commit hold only unfinished work. Unless its owner can still
         // come back: then we stay away from its files, and begin a new one.
         let files = try dataFiles(in: folder)
-        for number in files.keys where number > head.end.file && !tookOver { try Disk.discard(Disk.join(folder, DataFile.name(number))) }
+        for number in files.keys where number > head.end.file && !tookOver {
+            try confirmLock()
+            try Disk.discard(Disk.join(folder, DataFile.name(number)))
+        }
+        try confirmLock()
         let writer = try DataWriter(directory: folder, repository: info.id, maxFileSize: maxFileSize, resumeAt: head.end,
                                     startingAfter: tookOver ? files.keys.max() : nil)
         writer.failAfterBytes = failAfterBytes
+        writer.mayWrite = { [unowned self] in try confirmLock() }
         self.writer = writer
         try catalog.db.script("BEGIN IMMEDIATE")
         // Becomes permanent with the first commit, and not without one.
@@ -651,6 +691,9 @@ public final class Repository {
         try confirmLock()
         let content = try encoder.encode(commit), location = try append(.commit, content)
         try writer.appendTrailer(sequence: commit.sequence, commit: location)
+        // If another computer took over just before that, its backup is the one that counts. Then
+        // nothing may be given up that this commit was meant to replace.
+        try confirmLock()
         let firstFile = lists.first?.place.file ?? location.file
         lists.removeAll()
 

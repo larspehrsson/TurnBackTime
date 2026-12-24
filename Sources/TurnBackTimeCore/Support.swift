@@ -298,9 +298,18 @@ enum Disk {
         return names.sorted()
     }
 
+    /// For tests: the number of a file that another computer has open. A network drive then
+    /// renames and empties it, but doesn't delete or replace it.
+    static var openElsewhereForTests: ino_t?
+
+    private static func isOpenElsewhere(_ path: String) -> Bool {
+        openElsewhereForTests != nil && (try? status(path))?.st_ino == openElsewhereForTests
+    }
+
     /// Renames, replacing what is there. A network drive can briefly say that a file that was
     /// just written doesn't exist; that passes.
     static func move(_ from: String, to: String) throws {
+        if isOpenElsewhere(to) { throw BackupError.posix("Can't replace", to, EBUSY) }
         for attempt in 0... {
             if rename(from, to) == 0 { return }
             let code = errno
@@ -316,7 +325,12 @@ enum Disk {
         let temp = path + ".tmp"
         try move(path, to: temp)
         truncate(temp, 0)
-        guard unlink(temp) == 0 else { throw BackupError.posix("Can't delete", temp) }
+        try remove(temp)
+    }
+
+    static func remove(_ path: String) throws {
+        if isOpenElsewhere(path) { throw BackupError.posix("Can't delete", path, EBUSY) }
+        guard unlink(path) == 0 else { throw BackupError.posix("Can't delete", path) }
     }
 
     static func resolve(_ path: String) -> String? {
