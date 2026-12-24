@@ -45,7 +45,11 @@ public struct NetworkShare: Codable, Equatable {
 
     typealias Mount = (point: String, from: String)
 
+    /// For tests: what is connected, instead of asking macOS.
+    static var mountsForTests: [Mount]?
+
     private static func mounts() -> [Mount] {
+        if let mountsForTests { return mountsForTests }
         var list: UnsafeMutablePointer<statfs>?
         // MNT_NOWAIT: a drive that doesn't answer must not hang us here.
         let n = getmntinfo_r_np(&list, MNT_NOWAIT)
@@ -104,6 +108,29 @@ public struct NetworkShare: Codable, Equatable {
             return BackupError("This Mac is already connected to “\(share)”, with the address \(other.host). Use that address, or eject it in Finder first", code: EEXIST)
         }
         return BackupError("This Mac is already connected to \(host)/\(share) in another way. Eject it in Finder first, and try again", code: EEXIST)
+    }
+
+    /// Tells when the shared folder is connected as somebody else than the user of this login. macOS
+    /// connects to it only once, so until it is ejected everything happens as that other user, also
+    /// what TurnBackTime does. Nil when there is nothing to tell.
+    public var otherUserConnected: String? {
+        guard !user.isEmpty, let other = Self.mounts().compactMap({ Self.parse($0.from) }).first(where: isSameShare), !isSame(other) else { return nil }
+        return "This Mac is connected to \(host)/\(share) \(other.asUser) now. Eject it in Finder, and TurnBackTime connects \(asUser)"
+    }
+
+    private var asUser: String { isGuest ? "as a guest" : "as “\(user)”" }
+
+    /// Why the server refuses something in the backup at `folder`: that depends on who is connected,
+    /// and that isn't always the user of `login`, for example after connecting in Finder. Nil when the
+    /// folder isn't on a network drive.
+    static func refusal(to action: String, _ folder: String, login: NetworkShare?) -> BackupError? {
+        guard let now = containing(folder) else { return nil }
+        let place = "\(now.host)/\(now.share)"
+        let problem = "This Mac is connected to \(place) \(now.asUser), and the server doesn't let that user \(action) this backup"
+        if let login, !login.user.isEmpty, login.user.lowercased() != now.user.lowercased() {
+            return BackupError("\(problem). Eject “\(now.share)” in Finder, and TurnBackTime connects \(login.asUser)", code: EACCES)
+        }
+        return BackupError("\(problem). Allow it on the server, or eject “\(now.share)” in Finder and connect as another user", code: EACCES)
     }
 
     /// The share that a folder is on, or nil when it isn't on a network drive.

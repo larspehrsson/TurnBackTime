@@ -194,6 +194,14 @@ public final class Repository {
         directory = Disk.join(point!, share.path)
     }
 
+    /// "Permission denied" doesn't say who it was denied to. Only for EACCES, which is what a server
+    /// answers: with EPERM it is macOS that doesn't let us, and another user doesn't help.
+    private func explainingRefusal<T>(to action: String, _ work: () throws -> T) throws -> T {
+        do { return try work() } catch let error as BackupError where error.code == EACCES {
+            throw NetworkShare.refusal(to: action, directory, login: config.share) ?? error
+        }
+    }
+
     /// Why the backup can't be reached now, for reasons that can pass by themselves: the drive
     /// is off, or this Mac is somewhere else. Other problems, such as a wrong password, come
     /// out when the backup starts.
@@ -222,7 +230,7 @@ public final class Repository {
     /// Checks that the share is there and holds a backup we understand and can decrypt.
     func openShare() throws {
         try connectShare()
-        let new = try readOurInfo()
+        let new = try explainingRefusal(to: "read") { try readOurInfo() }
         if new.id != info.id || cipher.isOn != (new.encryption != "none") {
             cipher = try Self.openCipher(new, password: nil, home: home, name: config.name)
         }
@@ -456,7 +464,7 @@ public final class Repository {
         let share = Disk.join(directory, Self.lockName)
         for _ in 0..<4 {
             do {
-                let file = try File(share, O_WRONLY | O_CREAT | O_EXCL)
+                let file = try explainingRefusal(to: "write to") { try File(share, O_WRONLY | O_CREAT | O_EXCL) }
                 lockToken = mine.token
                 try file.write(JSON.encoder().encode(mine))
                 try file.sync()
@@ -465,7 +473,10 @@ public final class Repository {
             } catch let error as BackupError where error.code == EEXIST {
                 guard let (data, other) = Self.readLock(share) else { continue }  // gone just now
                 // We hold the lock on this Mac, so a lock from this Mac is left over from a crash.
-                if other?.machine == mine.machine { try Disk.discard(share); continue }
+                if other?.machine == mine.machine {
+                    try explainingRefusal(to: "write to") { try Disk.discard(share) }
+                    continue
+                }
                 guard other?.beat != nil, isAbandoned(share) else {
                     let who = other.map { "\($0.host) is using the backup since \($0.since.formatted())" } ?? "Another computer is using the backup"
                     throw Busy(description: other != nil && other?.beat == nil

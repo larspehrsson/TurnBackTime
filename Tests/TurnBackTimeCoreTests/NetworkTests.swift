@@ -36,6 +36,53 @@ final class NetworkTests: XCTestCase {
         XCTAssertNil(NetworkShare.user(for: "nas/My Files", among: [mounts[1]]), "a guest isn't a user to suggest")
     }
 
+    /// The folder is there, so nothing gets connected, and everything happens as whoever is.
+    func testConnectedAsSomebodyElse() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment["TURNBACK_TEST_SHARE"] != nil, "a real server decides itself who may write")
+        let s = try Sandbox()
+        s.config.share = NetworkShare(host: "nas", share: "storage", user: "lars", path: "Test.turnbacktime")
+        _ = try s.create()
+        try s.write("a", "a")
+        defer { NetworkShare.mountsForTests = nil }
+        func message(_ from: String?) -> String {
+            NetworkShare.mountsForTests = from.map { [(point: s.share, from: $0)] } ?? []
+            do { try s.backup() } catch { return "\(error)" }
+            return "it worked"
+        }
+
+        // Who may write there may also make a backup, whatever the login is.
+        XCTAssertEqual(message("//larsp@nas/storage"), "it worked")
+        try s.write("b", "b")
+
+        XCTAssertEqual(chmod(s.destination, 0o555), 0)
+        let refused = "This Mac is connected to nas/storage as “larsp”, and the server doesn't let that user write to this backup"
+        XCTAssertEqual(message("//larsp@nas/storage"), refused + ". Eject “storage” in Finder, and TurnBackTime connects as “lars”")
+        XCTAssertEqual(message("//guest:@nas/storage").contains("as a guest, and the server"), true)
+        XCTAssertEqual(message("//Lars@nas/storage").contains("Allow it on the server"), true, "ejecting doesn't help the same user")
+        XCTAssertEqual(message(nil), "Can't open \(s.destination)/lock: Permission denied", "not a network drive")
+        s.config.share = nil
+        XCTAssertEqual(message("//larsp@nas/storage"), refused + ". Allow it on the server, or eject “storage” in Finder and connect as another user")
+
+        // Not even allowed to look.
+        XCTAssertEqual(chmod(s.destination, 0o755), 0)
+        XCTAssertEqual(chmod(s.destination + "/" + RepositoryInfo.fileName, 0), 0)
+        XCTAssertEqual(message("//larsp@nas/storage").contains("doesn't let that user read this backup"), true)
+        XCTAssertEqual(chmod(s.destination + "/" + RepositoryInfo.fileName, 0o644), 0)
+        XCTAssertEqual(message("//larsp@nas/storage"), "it worked")
+    }
+
+    func testSavedLoginIsNotInUse() {
+        defer { NetworkShare.mountsForTests = nil }
+        NetworkShare.mountsForTests = [(point: "/Volumes/storage", from: "//larsp@nas/storage")]
+        func other(_ address: String, _ user: String) -> String? { NetworkShare(address: address, user: user)!.otherUserConnected }
+        XCTAssertEqual(other("nas/storage/x", "lars"), "This Mac is connected to nas/storage as “larsp” now. Eject it in Finder, and TurnBackTime connects as “lars”")
+        XCTAssertNil(other("nas/storage/x", "LarsP"))
+        XCTAssertNil(other("nas/storage/x", ""))
+        XCTAssertNil(other("nas/media", "lars"))
+        NetworkShare.mountsForTests = []
+        XCTAssertNil(other("nas/storage/x", "lars"))
+    }
+
     func testFolderInTheAddress() throws {
         let s = try Sandbox()
         try s.write("file", "x")

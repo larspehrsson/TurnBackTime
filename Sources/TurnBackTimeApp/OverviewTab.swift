@@ -325,6 +325,9 @@ private struct ConnectionPage: View {
             case .success(let tested):
                 config.share = share
                 password = ""
+                if let other = share.otherUserConnected {
+                    return show(nil, "The login was saved, but isn't used yet\(tested ? "" : ", and the password wasn't tested"). \(other).")
+                }
                 show(nil, tested ? "The login works, and was saved."
                     : "Saved, but not tested: this Mac is connected to \(share.host) already, and macOS doesn't check a password then. To test it, eject the drive in Finder, wait a minute, and save the login again.")
             }

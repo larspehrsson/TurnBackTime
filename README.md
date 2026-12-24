@@ -95,8 +95,9 @@ turnback backup
 ```
 
 Connect the network drive in Finder first. After `turnback login`, or with a login saved in the app, TurnBackTime
-connects to it by itself from then on. Give the app, or your terminal, **Full Disk Access**
-(System Settings > Privacy & Security), or macOS hides some folders from the backup.
+connects to it by itself from then on. macOS connects to a shared folder as one user at a time, so if you connect in
+Finder as somebody else, TurnBackTime works as that user too, until you eject the drive. Give the app, or your terminal,
+**Full Disk Access** (System Settings > Privacy & Security), or macOS hides some folders from the backup.
 
 | Command            | What it does                                                                                                                                                                               |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

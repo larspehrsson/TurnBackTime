@@ -429,6 +429,9 @@ struct Login: ParsableCommand {
         config.share = share
         try home.save(config)
         print("Saved in the Keychain. TurnBackTime connects to \(share.address) when it isn't there.")
+        if let other = share.otherUserConnected {
+            print("It isn't used yet. \(other).")
+        }
         if !tested {
             print("The password wasn't tested: this Mac is connected to \(share.host) already, and macOS doesn't check it then.")
         }
