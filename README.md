@@ -6,6 +6,8 @@ There is a Mac app, and a command-line tool that does the same, apart from the s
 
 > Keep another backup, such as Time Machine, running next to it until you trust it.
 
+![The Recovery tab, with the files in the backup, how many versions there are of each, and deleted files](docs/recovery.png)
+
 ## The app
 
 Get the DMG from [Releases](https://github.com/larspehrsson/TurnBackTime/releases/latest), open it, and drag TurnBackTime to
@@ -16,11 +18,19 @@ In the Recovery tab, right-click a file to see its versions,
 or double-click it for the full list. The size of a folder is what recovering it brings back, so deleted files in it don't count.
 With a program such as Kaleidoscope, Beyond Compare or FileMerge, you can compare a version with the file as it is now. Choose which one in the settings.
 
+![All versions of one file, with when each was changed and backed up](docs/versions.png)
+
 Backups can run every few hours, once or twice a day, weekly or monthly. Set that with "Schedule…" on the Backup tab. Several
 computers that use the same drive are best given different times. macOS then starts TurnBackTime in the background every five minutes, to see whether something is due. A time that was missed,
 because the Mac was asleep or the network drive wasn't there, is made up for as soon as possible. macOS lists it in
 System Settings under Login Items & Extensions, where it can be switched off. Keep the app in the Applications folder:
 if it is moved or deleted, the schedule stops until the app is opened again.
+
+![The Backup tab, with what is backed up, when, and where to](docs/backup.png)
+
+The Log tab has a line for every backup. Click one to see what it did.
+
+![The Log tab, with one of the backups opened](docs/log.png)
 
 You get a notification when something needs your attention, and otherwise hear nothing:
 
