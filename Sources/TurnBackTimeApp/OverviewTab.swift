@@ -12,7 +12,7 @@ struct OverviewTab: View {
 
     var body: some View {
         Form {
-            if backup.config.needsAgent, model.blocked != Blocked() { BlockedSection(blocked: model.blocked, hasSchedule: backup.config.schedule != nil) }
+            if backup.config.needsAgent, model.blocked != Blocked() { BlockedSection(blocked: model.blocked, hasSchedule: backup.config.hasSchedule) }
             Section {
                 WhatList(lines: lines, open: $open)
                 LabeledContent("Symbolic links", value: backup.config.followLinks ? "Followed" : "Not followed")
@@ -65,6 +65,7 @@ struct OverviewTab: View {
             Section("Options") {
                 LabeledContent("Left out", value: leftOut)
                 LabeledContent("Old versions", value: "Newest \(backup.config.keepVersions), and all from the last \(Format.count(backup.config.keepDays, "day"))")
+                LabeledContent("Cleanup") { Text(backup.config.cleanupSchedule.map(SchedulePage.describe) ?? "Only when you start it") }
                 Button("Options…") { editing = .exclusions }
             }
             Section {
@@ -175,6 +176,7 @@ struct SettingsSheet: View {
         new.exclude = patterns.split(separator: "\n").map(String.init)
         // A new schedule starts from now. Times that have passed weren't missed.
         if new.schedule != backup.config.schedule { new.schedule?.since = Date() }
+        if new.cleanupSchedule != backup.config.cleanupSchedule { new.cleanupSchedule?.since = Date() }
         do {
             try backup.save(new)
             model.updateAgent()
@@ -232,10 +234,46 @@ private struct ExclusionsPage: View {
 private struct CleanupPage: View {
     @ObservedObject var backup: BackupModel
     @Binding var config: BackupConfig
+    @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
+
+    private var kind: Binding<Schedule.Kind?> {
+        Binding(get: { config.cleanupSchedule?.kind }, set: { new in
+            guard let new else { config.cleanupSchedule = nil; return }
+            var s = config.cleanupSchedule ?? Schedule()
+            s.kind = new
+            config.cleanupSchedule = s
+        })
+    }
+
+    private var explanation: String {
+        var parts: [String] = []
+        if config.cleanupSchedule == nil { parts.append("Old versions are only deleted when you clean up.") } else {
+            parts.append("Old versions are deleted without asking, also when TurnBackTime isn't open. This waits until the last backup is complete and on the drive. The Log shows what was deleted.")
+        }
+        if !backup.others.isEmpty { parts.append("Cleaning up includes the files of the other computers, by their own settings.") }
+        return parts.joined(separator: " ")
+    }
 
     var body: some View {
         Form {
+            if config.cleanupSchedule != nil, model.blocked.background { BlockedSection(blocked: Blocked(background: true), hasSchedule: true) }
+            Section {
+                Picker("Clean up", selection: kind) {
+                    Text("Only when you start it").tag(Schedule.Kind?.none)
+                    Divider()
+                    Text("Once a day").tag(Schedule.Kind?.some(.daily))
+                    Text("Every week").tag(Schedule.Kind?.some(.weekly))
+                    Text("Every month").tag(Schedule.Kind?.some(.monthly))
+                }
+                if let schedule = config.cleanupSchedule {
+                    let shown = Binding(get: { config.cleanupSchedule ?? schedule }, set: { config.cleanupSchedule = $0 })
+                    ScheduleTimes(schedule: shown)
+                    Toggle("Don't start on battery power", isOn: shown.onlyOnPower)
+                }
+            } footer: {
+                Text(explanation).foregroundStyle(.secondary)
+            }
             Section("Replaced versions") {
                 NumberField(title: "Always keep the newest", unit: "version", value: $config.keepVersions, range: 1...1000)
                 NumberField(title: "Keep all of them for", unit: "day", value: $config.keepDays, range: 0...3650)
@@ -253,8 +291,7 @@ private struct CleanupPage: View {
                 }
                     .disabled(backup.isBusy || config != backup.config)
             } footer: {
-                Text(config == backup.config ? "Old versions are only deleted when you clean up." : "Click OK to save these changes before cleaning up.")
-                    .foregroundStyle(.secondary)
+                if config != backup.config { Text("Click OK to save these changes before cleaning up.").foregroundStyle(.secondary) }
             }
         }
         .formStyle(.grouped)

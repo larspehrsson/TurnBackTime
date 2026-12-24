@@ -28,7 +28,11 @@ if it is moved or deleted, the schedule stops until the app is opened again.
 
 ![The Backup tab, with what is backed up, when, and where to](docs/backup.png)
 
-The Log tab has a line for every backup. Click one to see what it did.
+Old versions are only deleted when you clean up, unless you choose a schedule for that too, with "Options…" on the Backup tab,
+under Cleanup. It then deletes what no longer has to be kept by the settings there, without asking. While backups fail, or
+are only on this Mac, it waits: the old versions may be all there is.
+
+The Log tab has a line for every backup and cleanup. Click one to see what it did.
 
 ![The Log tab, with one of the backups opened](docs/log.png)
 
@@ -39,6 +43,7 @@ You get a notification when something needs your attention, and otherwise hear n
 - A scheduled backup failed, also after trying again.
 - A scheduled backup couldn't read something that it could read before. In the Log, "Leave These Out…" leaves out what macOS doesn't let
   it read.
+- A scheduled cleanup failed, also after trying again, or found damage in the backup.
 - Another computer in the same backup hasn't made one for a week.
 
 Change this under "Remind me" in "Schedule…". For this, macOS starts TurnBackTime every five minutes without a schedule too. The
@@ -69,6 +74,7 @@ of an old one, with its folders and versions; the old one can't back up there an
 
 - Each computer has its own folders, exclusions, schedule and cleanup rules, and its own files in the Recovery tab. The
   menu "Computer" there shows the files of the others. Those can only be recovered to a folder that you choose.
+- A cleanup on one computer is for all of them, each by its own rules. So one with a schedule for it is enough.
 - **All computers use the same password, and anyone who has it can read the files of all of them.** Their file names are also in
   the catalog on each Mac. For people who shouldn't see each other's files, make separate backups.
 - They take turns: only one can write at a time. A schedule tries again after five minutes. If a Mac disappears in the
@@ -115,7 +121,7 @@ Finder as somebody else, TurnBackTime works as that user too, until you eject th
 | `list <folder>`    | Show a folder in the backup, including deleted files                                                                                                                                       |
 | `versions <file>`  | Show every version of a file                                                                                                                                                               |
 | `restore <path>`   | Restore to where it was, or with `--to <folder>` somewhere else                                                                                                                            |
-| `verify`           | Read the backup and check it. `--sample 5` checks a random 5%                                                                                                                              |
+| `verify`           | Read the backup and check it. `--sample 5` checks a random 5%. `--repair` stores what is damaged again, if this Mac still has it                                                           |
 | `cleanup`          | Delete versions that are too old and free their space. `--dry-run` works here too                                                                                                          |
 | `purge <path>`     | Delete a file or folder that is no longer on this Mac from the backup too, with every version of it                                                                                        |
 | `status`           | Show backups and when they last ran                                                                                                                                                        |
@@ -145,6 +151,7 @@ computer in the same backup with `--computer <name>`.
   in its own place. Not followed: links to a folder they are in themselves, to network drives, to parts of macOS, and to
   anything you leave out.
 - `schedule`: when it runs by itself. Better changed in the app, which also tells macOS.
+- `cleanupSchedule`: the same for `cleanup`. Without it, that only runs when you run it.
 - `remindDays`: after how many days without a complete backup you get a reminder. 0 is never.
 - `watchOthers`: whether to say so when another computer in this backup hasn't made one for a week.
 - `offline`, `offlineLimit`: whether to back up to this Mac while the drive isn't there, and how many GB that may use.
@@ -153,8 +160,9 @@ computer in the same backup with `--computer <name>`.
   ones **and** it was replaced more than `keepDays` days ago.
 - `keepDeletedDays`: how long deleted files are kept. 0 is forever.
 
-Nothing is ever deleted from the backup except by `cleanup`, `purge` and `delete`, which only run when you run them. In the
-app, `purge` is **Delete from Backup…**, when you right-click something deleted in the Recovery tab.
+Nothing is ever deleted from the backup except by `cleanup`, `purge` and `delete`. They only run when you run them, apart
+from `cleanup` when you gave it a schedule. In the app, `purge` is **Delete from Backup…**, when you right-click something
+deleted in the Recovery tab.
 
 ## Good to know
 
@@ -170,12 +178,10 @@ app, `purge` is **Delete from Backup…**, when you right-click something delete
 - Files are read while in use. A database or virtual machine that is running may be saved mid-change;
   you get a warning if a file changed during the backup.
 - Hard links are restored as separate files.
-- Data that `verify` finds damaged is reported, but not repaired.
-
-## Ideas for later
-
-- `verify` could repair damage from files that are still on the Mac.
-- `cleanup` could run on a schedule.
+- `verify` only reports what is damaged. With `--repair` it stores that again, from files on this Mac that still have
+  exactly the same contents. Old versions of files that changed since, and deleted files, can't be repaired that way. In a
+  shared backup, every computer can repair what it has. You can back up while it checks. The repair itself waits until a
+  backup that is running is done.
 
 ## Development
 

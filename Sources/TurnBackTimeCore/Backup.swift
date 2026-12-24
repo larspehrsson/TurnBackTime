@@ -155,10 +155,14 @@ public final class Backup {
         }
     }
 
+    /// Read only what is on this Mac; never make iCloud download files.
+    static func leaveCloudFilesAlone() {
+        setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS, IOPOL_MATERIALIZE_DATALESS_FILES_OFF)
+    }
+
     private func perform(away: Error?, log: (String) -> Void) throws -> BackupReport {
         let backup = self
-        // Read only what is on this Mac; never make iCloud download files.
-        setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS, IOPOL_MATERIALIZE_DATALESS_FILES_OFF)
+        Self.leaveCloudFilesAlone()
         if dryRun {
             guard let place = try repo.currentPlace() else { throw BackupError("This Mac isn't in the backup yet. The first real backup adds it") }
             repo.me = place
@@ -548,7 +552,8 @@ public final class Backup {
         }
     }
 
-    private func readMetadata(_ path: String) throws -> Data? {
+    /// As it is stored. The same metadata always gives the same data.
+    static func readMetadata(_ path: String) throws -> Data? {
         let encoder = JSON.encoder()
         return try ExtendedMetadata.read(path).map { try encoder.encode($0) }
     }
@@ -556,7 +561,7 @@ public final class Backup {
     /// Nil when it can't be read, in which case what the catalog already knows is kept.
     private func readMetadataOrWarn(_ path: String) -> (data: Data?, Void)? {
         do {
-            return (try readMetadata(path), ())
+            return (try Self.readMetadata(path), ())
         } catch {
             if (error as? BackupError)?.code != ENOENT { warn("\(error)") }
             return nil
@@ -630,7 +635,7 @@ public final class Backup {
 
         DispatchQueue.concurrentPerform(iterations: files.count) { i in
             autoreleasepool {
-                do { files[i].metadata = try self.readMetadata(files[i].path) } catch { files[i].error = error as? BackupError ?? BackupError("\(error)") }
+                do { files[i].metadata = try Self.readMetadata(files[i].path) } catch { files[i].error = error as? BackupError ?? BackupError("\(error)") }
             }
         }
         // Files are read in pieces, a limited amount at a time, however large they are.

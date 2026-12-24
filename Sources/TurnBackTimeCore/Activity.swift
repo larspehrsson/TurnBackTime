@@ -1,6 +1,6 @@
 import Foundation
 
-/// One attempt at a backup.
+/// One attempt at a backup, or at a cleanup.
 public struct Activity: Codable {
     public var started: Date
     public var finished: Date
@@ -15,6 +15,14 @@ public struct Activity: Codable {
     public var waitingFiles: Int?
     /// Files that only got another name or place. `run` counts each as a new and a deleted one.
     public var renamedFiles: Int?
+    /// Only there when it was a cleanup.
+    public var cleanup: Cleanup?
+
+    public struct Cleanup: Codable, Equatable {
+        public var versions: Int64 = 0
+        public var freed: Int64 = 0
+        public init(versions: Int64 = 0, freed: Int64 = 0) { (self.versions, self.freed) = (versions, freed) }
+    }
 
     public enum Cause: String, Codable {
         /// Stopped by the user.
@@ -50,6 +58,8 @@ public struct Activity: Codable {
 
 extension Home {
     private func activityPath(_ name: String) -> String { folder(name) + "/activity.jsonl" }
+    /// Apart from the backups, so that nothing takes a cleanup for a backup that went well.
+    private func cleanupPath(_ name: String) -> String { folder(name) + "/cleanups.jsonl" }
 
     /// Not being able to write the log is no reason for a backup to fail.
     func add(_ activity: Activity, to name: String) {
@@ -57,12 +67,23 @@ extension Home {
         a.warnings = Array(a.warnings.prefix(Activity.mostWarnings))
         guard var line = try? JSON.encoder().encode(a) else { return }
         line.append(10)
-        if let file = try? File(activityPath(name), O_WRONLY | O_CREAT | O_APPEND) { try? file.write(line) }
+        if let file = try? File(a.cleanup == nil ? activityPath(name) : cleanupPath(name), O_WRONLY | O_CREAT | O_APPEND) { try? file.write(line) }
     }
 
-    func activities(_ name: String) -> [Activity] {
-        let data = FileManager.default.contents(atPath: activityPath(name)) ?? Data()
+    func activities(_ name: String) -> [Activity] { read(activityPath(name)) }
+    func cleanups(_ name: String) -> [Activity] { read(cleanupPath(name)) }
+
+    private func read(_ path: String) -> [Activity] {
+        let data = FileManager.default.contents(atPath: path) ?? Data()
         return data.split(separator: 10).compactMap { try? JSON.decoder().decode(Activity.self, from: Data($0)) }
+    }
+
+    /// Changes whenever something is added to the log.
+    public func activityStamp(_ name: String) -> Int64 {
+        [activityPath(name), cleanupPath(name)].reduce(0) { sum, path in
+            var s = stat()
+            return stat(path, &s) == 0 ? sum + s.st_size : sum
+        }
     }
 }
 
@@ -74,6 +95,11 @@ extension Repository {
         all += try completeRuns().filter { !logged.contains($0.id) }
             .map { Activity(started: $0.started, finished: $0.finished, run: $0) }
         return Array(all.sorted { $0.started > $1.started }.prefix(limit))
+    }
+
+    /// The same, with the cleanups.
+    public func log(limit: Int = 200) throws -> [Activity] {
+        Array((try activity(limit: limit) + home.cleanups(config.name)).sorted { $0.started > $1.started }.prefix(limit))
     }
 
     public func completeRuns() throws -> [RunInfo] {

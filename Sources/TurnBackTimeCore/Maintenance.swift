@@ -3,9 +3,14 @@ import Foundation
 public struct VerifyReport {
     public var checked = 0
     public var bytes: Int64 = 0
+    /// What is damaged, without what was repaired.
     public var problems: [String] = []
     /// Files with at least one version that can't be fully restored.
     public var affected: [String] = []
+    /// How many problems were there, and aren't any more.
+    public var repaired = 0
+    /// Why repairing stopped before everything was tried. What was repaired until then stays so.
+    public var repairError: String?
 }
 
 public struct CleanupReport {
@@ -21,16 +26,20 @@ public struct CleanupReport {
 
 extension Repository {
     /// Reads stored data back and compares it with its checksums. `percent` below 100 checks
-    /// a random part.
-    public func verify(percent: Double = 100, progress: (VerifyReport) -> Void = { _ in }) throws -> VerifyReport {
+    /// a random part. With `repairing`, what is damaged is stored again if this Mac still has it.
+    public func verify(percent: Double = 100, repairing: Bool = false, log: (String) -> Void = { _ in },
+                       progress: (VerifyReport) -> Void = { _ in }) throws -> VerifyReport {
+        let reading = keepFromCleanup()
+        defer { withExtendedLifetime(reading) {} }
         try openShare()
+        var report = VerifyReport(), damage = Damage()
+        do { _ = try followTheShare() } catch { damage.lists = "Lists: \(error)" }
         try synchronizeCheck()
-        var report = VerifyReport()
         let reader = self.reader
-        do { _ = try checkLists(reader) } catch { report.problems.append("Lists: \(error)") }
+        do { _ = try checkLists(reader) } catch { damage.lists = damage.lists ?? "Lists: \(error)" }
+        report.problems = damage.problems
 
         let ids = try catalog.db.query("SELECT id FROM objects ORDER BY file, offset") { $0.int(0) }
-        var damaged: [Int64] = []
         for id in ids where percent >= 100 || Double.random(in: 0..<100) < percent {
             try autoreleasepool {
                 let o = try catalog.object(id)
@@ -39,15 +48,21 @@ extension Repository {
                     guard r.header.hash == o.hash else { throw BackupError("Unexpected data in \(DataFile.name(o.location.file)) at \(o.location.offset)") }
                 } catch {
                     report.problems.append("\(error)")
-                    damaged.append(id)
+                    damage.objects.append((o.hash, "\(error)"))
                 }
                 report.checked += 1
                 report.bytes += o.stored
                 progress(report)
             }
         }
+        if repairing, !damage.problems.isEmpty {
+            do { try repair(&damage, log: log) } catch { report.repairError = "\(error)" }
+            report.repaired = damage.repaired
+            report.problems = damage.problems
+        }
         var nodes: Set<Int64> = []
-        for id in damaged {
+        for (hash, _) in damage.objects {
+            guard let id = try catalog.objectID(hash: hash) else { continue }
             nodes.formUnion(try catalog.db.query("""
                 SELECT v.node FROM versions v WHERE v.metadata=?1 OR v.id IN (SELECT version FROM chunks WHERE object=?1)
                 """, [.int(id)]) { $0.int(0) })
@@ -86,12 +101,48 @@ extension Repository {
     /// from, then rewrites data files that are mostly unused. `minimumWaste` avoids rewriting
     /// files to gain next to nothing. `removing` deletes everything of one computer. `purging`
     /// deletes one file or folder of this Mac that is already deleted, and no other versions.
+    ///
+    /// When it is `cancelled`, nothing is deleted. Apart from `removing` and `purging`,
+    /// every attempt is added to the log.
     public func cleanup(dryRun: Bool = false, removing: Computer? = nil, purging: String? = nil, minimumWaste: Int64 = 16 << 20, now: Date = Date(),
-                        log: (String) -> Void = { _ in }) throws -> CleanupReport {
+                        log: (String) -> Void = { _ in }, cancelled: () -> Bool = { false }, cause: () -> Activity.Cause? = { nil }) throws -> CleanupReport {
+        func work() throws -> CleanupReport {
+            try cleanUp(dryRun: dryRun, removing: removing, purging: purging, minimumWaste: minimumWaste, now: now, log: log, cancelled: cancelled)
+        }
+        if dryRun || removing != nil || purging != nil { return try work() }
+        var activity = Activity(started: Date(), finished: Date())
+        activity.cleanup = .init()
+        defer {
+            activity.finished = Date()
+            // On a schedule, this is tried every five minutes.
+            if activity.cause != .busy { home.add(activity, to: config.name) }
+        }
+        do {
+            let report = try work()
+            activity.cleanup = .init(versions: report.expiredVersions, freed: max(0, report.bytesBefore - report.bytesAfter))
+            activity.warnings = report.problems
+            return report
+        } catch {
+            activity.error = "\(error)"
+            activity.cancelled = error is Cancelled
+            if activity.cancelled { activity.cause = cause() ?? .stopped }
+            if error is Busy { activity.cause = .busy }
+            throw error
+        }
+    }
+
+    private func cleanUp(dryRun: Bool, removing: Computer?, purging: String?, minimumWaste: Int64, now: Date,
+                         log: (String) -> Void, cancelled: () -> Bool) throws -> CleanupReport {
         var report = CleanupReport()
+        if !dryRun, isBeingRead() { throw Busy(description: "Files of “\(config.name)” are being restored or checked on this Mac. Clean up when that is done") }
+        let awake = dryRun ? nil : ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled], reason: "Cleaning up")
+        defer { awake.map(ProcessInfo.processInfo.endActivity) }
         defer { endWriting() }
-        if dryRun { try openShare(); me = try currentPlace() ?? me; try catalog.db.script("BEGIN IMMEDIATE") } else { try beginWriting(log: log) }
+        if dryRun { try openShare(); me = try currentPlace() ?? me; try catalog.db.script("BEGIN IMMEDIATE") } else { try beginWriting(log: log, cancelled: cancelled) }
         defer { if dryRun { try? catalog.db.script("ROLLBACK") } }
+        // Only now that we have the lock: until then, it can be about another process.
+        if !dryRun { home.setRunning(Running(process: getpid(), started: Date(), cleaning: true), config.name) }
+        defer { if !dryRun { home.setRunning(nil, config.name) } }
 
         if let purging { try purge(purging, &report) } else {
             let all = try catalog.computers()
@@ -123,13 +174,14 @@ extension Repository {
         for number in wasteful {
             log("Rewriting \(DataFile.name(number))")
             do {
-                try move(from: number, reader)
+                try move(from: number, reader, cancelled)
                 report.rewrittenFiles += 1
             } catch let error as BackupError where error.code == nil {
                 // Damaged. Keep the file: what is still good in it stays usable.
                 report.problems.append("\(error). \(DataFile.name(number)) is kept as it is")
             }
         }
+        if cancelled() { throw Cancelled() }
         let firstNew = try commit(run: nil, full: true)
 
         // Only now does nothing refer to the old files any more.
@@ -198,11 +250,12 @@ extension Repository {
 
     /// Copies everything still needed out of a data file, and checks the copies before
     /// pointing the catalog at them.
-    private func move(from number: Int, _ reader: DataReader) throws {
+    private func move(from number: Int, _ reader: DataReader, _ cancelled: () -> Bool) throws {
         let objects = try catalog.db.query("SELECT id,hash,file,offset,stored,raw FROM objects WHERE file=? ORDER BY offset",
                                            [.int(Int64(number))], Catalog.object)
         var moved: [(Catalog.Object, Location)] = []
         for o in objects {
+            if cancelled() { throw Cancelled() }
             try autoreleasepool {
                 let r = try reader.record(at: o.location, expecting: .object)
                 guard r.header.hash == o.hash else { throw BackupError("Unexpected data in \(DataFile.name(number)) at \(o.location.offset)") }

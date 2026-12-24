@@ -1,7 +1,7 @@
 import Foundation
 import IOKit.ps
 
-/// When a backup runs by itself.
+/// When a backup or a cleanup runs by itself.
 public struct Schedule: Codable, Equatable {
     public enum Kind: String, Codable, CaseIterable { case hours, daily, twiceDaily, weekly, monthly }
 
@@ -121,6 +121,7 @@ public enum Scheduler {
                 }
             }
             if cancelled() == nil { reminders.look(home.activities(name), reason) }
+            if cancelled() == nil, !outdated() { cleanUp(config, home, now, onBattery, cancelled, &reminders) }
             reminders.save()
             notices += reminders.notices
             if !reminders.solved.isEmpty { solved(reminders.solved) }
@@ -168,13 +169,34 @@ public enum Scheduler {
         return reason
     }
 
+    /// Cleans up if that is due. While backups fail, or only reach this Mac, nothing old is deleted:
+    /// it may be all there is. The first complete backup on the drive is followed by the cleanup.
+    private static func cleanUp(_ config: BackupConfig, _ home: Home, _ now: () -> Date, _ onBattery: Bool, _ cancelled: @escaping () -> Activity.Cause?,
+                                _ reminders: inout Reminders) {
+        let name = config.name, before = home.cleanups(name)
+        guard let schedule = config.cleanupSchedule, !(schedule.onlyOnPower && onBattery), schedule.isDue(now(), attempts: before),
+            let last = home.activities(name).last, last.error == nil, last.offline != true else { return }
+        do {
+            let repo = try Repository(config, home: home)
+            guard repo.unreachable() == nil else { return }  // tried again every time
+            let report = try repo.cleanup(now: now(), cancelled: { cancelled() != nil }, cause: cancelled)
+            reminders.cleanedUp(report.problems, known: Set(before.filter { $0.finished > now() - 60 * 86400 }.flatMap(\.warnings)),
+                                hadProblems: before.last { !$0.cancelled }.map { $0.error != nil || !$0.warnings.isEmpty } ?? false)
+        } catch {
+            if error is Repository.Busy || error is Cancelled { return }
+            let slot = schedule.latest(before: now()) ?? .distantPast
+            let count = home.cleanups(name).filter { $0.finished >= slot && $0.error != nil && $0.cause == nil }.count
+            if count > schedule.retries { reminders.notCleanedUp("\(error)") }
+        }
+    }
+
     public static var isOnBattery: Bool {
         guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue() else { return false }
         return IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue() as String? == kIOPMBatteryPowerKey
     }
 }
 
-/// A backup that is running, written down so that the app can show what a scheduled one does.
+/// A backup or cleanup that is running, written down so that the app can show what a scheduled one does.
 public struct Running: Codable {
     public var process: Int32
     public var started: Date
@@ -187,6 +209,8 @@ public struct Running: Codable {
     /// See `BackupReport`. Nil from a version that didn't say.
     public var current: String?
     public var recent: [Change]?
+    /// Whether it is a cleanup.
+    public var cleaning: Bool?
 
     /// Whether another process of ours is really still there. After a crash, its number may be
     /// somebody else's by now.
@@ -209,7 +233,7 @@ public struct Running: Codable {
 extension Home {
     private func runningPath(_ name: String) -> String { folder(name) + "/running.json" }
 
-    /// The backup that is running now, in whatever process.
+    /// The backup or cleanup that is running now, in whatever process.
     public func running(_ name: String) -> Running? {
         guard let data = FileManager.default.contents(atPath: runningPath(name)), let r = try? JSON.decoder().decode(Running.self, from: data) else { return nil }
         return r.isAlive ? r : nil
@@ -221,11 +245,5 @@ extension Home {
         let temp = runningPath(name) + ".tmp"
         guard let data = try? JSON.encoder().encode(running), FileManager.default.createFile(atPath: temp, contents: data) else { return }
         rename(temp, runningPath(name))
-    }
-
-    /// Changes whenever something is added to the activity log.
-    public func activityStamp(_ name: String) -> Int64 {
-        var s = stat()
-        return stat(folder(name) + "/activity.jsonl", &s) == 0 ? s.st_size : 0
     }
 }

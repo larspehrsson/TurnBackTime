@@ -29,6 +29,8 @@ public struct BackupConfig: Codable, Equatable {
     public var keepDays: Int
     /// How long deleted files are kept. 0 means forever.
     public var keepDeletedDays: Int
+    /// When old versions that no longer need to be kept are deleted. Nil when that only happens by hand.
+    public var cleanupSchedule: Schedule?
     /// After how many days without a complete backup the user hears about it. 0 is never.
     public var remindDays: Int
     /// Whether to say so when another computer in this backup hasn't made one for a week.
@@ -38,7 +40,7 @@ public struct BackupConfig: Codable, Equatable {
 
     public init(name: String, destination: String, sources: [String], excludedPaths: [String] = [], share: NetworkShare? = nil, exclude: [String] = defaultExcludes,
                 skipRegenerable: Bool = true, followLinks: Bool = false, schedule: Schedule? = nil, offline: Bool = true, offlineLimit: Int = 10, keepVersions: Int = 10, keepDays: Int = 30, keepDeletedDays: Int = 180,
-                remindDays: Int = 3, watchOthers: Bool = true) {
+                cleanupSchedule: Schedule? = nil, remindDays: Int = 3, watchOthers: Bool = true) {
         self.name = name
         self.destination = destination
         self.sources = sources
@@ -53,6 +55,7 @@ public struct BackupConfig: Codable, Equatable {
         self.keepVersions = keepVersions
         self.keepDays = keepDays
         self.keepDeletedDays = keepDeletedDays
+        self.cleanupSchedule = cleanupSchedule
         self.remindDays = remindDays
         self.watchOthers = watchOthers
     }
@@ -64,6 +67,7 @@ public struct BackupConfig: Codable, Equatable {
         guard remindDays >= 0 else { throw BackupError("The days until a reminder aren't valid") }
         guard offlineLimit >= 1 else { throw BackupError("The limit for what waits on this Mac isn't valid") }
         try schedule?.validate()
+        try cleanupSchedule?.validate()
         for a in sources {
             guard a.hasPrefix("/") else { throw BackupError("Source \(a) must be a full path") }
             for b in sources where a != b && (a.hasPrefix(b + "/") || b == "/") {
@@ -92,6 +96,7 @@ extension BackupConfig {
                   keepVersions: try c.decode(Int.self, forKey: .keepVersions),
                   keepDays: try c.decode(Int.self, forKey: .keepDays),
                   keepDeletedDays: try c.decode(Int.self, forKey: .keepDeletedDays),
+                  cleanupSchedule: try c.decodeIfPresent(Schedule.self, forKey: .cleanupSchedule),
                   remindDays: try c.decodeIfPresent(Int.self, forKey: .remindDays) ?? 3,
                   watchOthers: try c.decodeIfPresent(Bool.self, forKey: .watchOthers) ?? true)
     }

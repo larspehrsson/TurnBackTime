@@ -38,7 +38,8 @@ public final class Restore {
     /// where it came from. Existing files are only replaced when `overwrite` is set.
     public static func run(_ repo: Repository, path: String, selection: Selection = .latest, to folder: String? = nil,
                            overwrite: Bool = false, progress: @escaping (RestoreReport) -> Void = { _ in }) throws -> RestoreReport {
-        let r = Restore(repo, overwrite: overwrite, progress: progress)
+        let r = Restore(repo, overwrite: overwrite, progress: progress), reading = repo.keepFromCleanup()
+        defer { withExtendedLifetime(reading) {} }
         let (node, path) = try repo.find(path)
         let name = (path as NSString).lastPathComponent
         guard name == "/" || Catalog.isName(name) else { throw BackupError("“\(name)” can't be the name of a file") }
@@ -68,6 +69,11 @@ public final class Restore {
         let local = repo.reader
         let isFile = version != nil && version!.kind != .folder
         try repo.openForReading(onlyWaiting: isFile && repo.isOnThisMac(version!, local, withMetadata: true))
+        // Not being able to is no reason to stop: most of it can be where it was. Otherwise this looks
+        // again for what to restore, because the catalog isn't the same any more.
+        if (try? repo.followTheShare(onlyIfNeeded: true)) == true {
+            return try run(repo, path: path, selection: selection, to: folder, overwrite: overwrite, progress: progress)
+        }
         // Don't leave folders behind when there is nothing to put in them.
         if repo.isOffline, try !r.isAnythingHere(node, version, local) {
             let others = isFile ? try repo.versions(of: path).filter(\.isOnThisMac).count : 0

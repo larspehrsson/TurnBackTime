@@ -81,7 +81,7 @@ final class AppModel: ObservableObject {
     func updateAgent() {
         do { try ScheduleAgent.update(home, needed: backups.contains { $0.config.needsAgent }) { [weak self] in self?.lookForBlocks() } } catch {
             // Without a schedule, it is only about reminders. The Backup tab says that they don't work.
-            if backups.contains(where: { $0.config.schedule != nil }) {
+            if backups.contains(where: { $0.config.hasSchedule }) {
                 message = Message(title: "The schedule can't be turned on", text: "macOS says: \(error.localizedDescription)\n\nMoving TurnBackTime to the Applications folder may help.")
             }
         }
@@ -175,6 +175,8 @@ final class BackupModel: ObservableObject, Identifiable {
     @Published private(set) var workStarted = Date()
     @Published private(set) var stopping = false
     @Published private(set) var activity: [Activity] = []
+    /// The same with the cleanups, for the Log tab.
+    @Published private(set) var log: [Activity] = []
     @Published private(set) var runs: [RunInfo] = []
     @Published private(set) var summary: Repository.Summary?
     /// Goes up when the recovery tree needs to be read again.
@@ -193,9 +195,10 @@ final class BackupModel: ObservableObject, Identifiable {
 
     var id: String { name }
     var isBusy: Bool { work != nil }
-    /// Whether the work is a backup in another process, such as a scheduled one.
+    /// Whether the work is a backup or cleanup in another process, such as a scheduled one.
     var isElsewhere: Bool { elsewhere != nil }
     private var elsewhere: Running?
+    var canStop: Bool { if case .backup = work { true } else { isElsewhere } }
     private var stamp: Int64 = 0
     var isEncrypted: Bool { repo.isEncrypted }
     var lastSuccess: Activity? { activity.first { $0.error == nil } }
@@ -234,7 +237,7 @@ final class BackupModel: ObservableObject, Identifiable {
             if elsewhere == nil { stopping = false }
             elsewhere = running
             workStarted = running.started
-            work = .backup(BackupReport(running))
+            work = running.cleaning == true ? .cleanup : .backup(BackupReport(running))
         } else if elsewhere != nil {
             elsewhere = nil
             work = nil
@@ -298,6 +301,7 @@ final class BackupModel: ObservableObject, Identifiable {
     func refresh() {
         stamp = home.activityStamp(name)
         activity = (try? repo.activity()) ?? []
+        log = (try? repo.log()) ?? []
         runs = (try? repo.completeRuns()) ?? []
         summary = try? repo.summary()
         others = (try? repo.others()) ?? []

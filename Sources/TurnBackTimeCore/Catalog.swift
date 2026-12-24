@@ -298,6 +298,15 @@ final class Catalog {
         return id
     }
 
+    /// The same contents, but stored in another place. In a list, this takes the place of what
+    /// earlier lists say about the object.
+    func moveObject(_ o: Object, to location: Location, stored: Int64) throws {
+        try db.run("UPDATE objects SET file=?, offset=?, stored=? WHERE id=?",
+                   [.int(Int64(location.file)), .int(location.offset), .int(stored), .int(o.id)])
+        try journal?(Entry(object: .init(id: o.id, hash: o.hash.hex, file: location.file, offset: location.offset,
+                                         stored: stored, raw: o.raw)))
+    }
+
     // MARK: Runs
 
     func put(_ r: RunInfo) throws {

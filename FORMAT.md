@@ -8,7 +8,7 @@ MacBook.turnbacktime/
   settings.json     copy of the settings, for a new Mac (encrypted if the backup is)
   catalog           SQLite database, compressed with zstd; refreshed about once a day
   data-0001 ...     everything else, about 1 GB each
-  lock              only while a backup or cleanup is running, see below
+  lock              only while a computer is writing, see below
 ```
 
 Numbers are little-endian. Checksums called CRC are CRC-32 as in zip.
@@ -30,7 +30,8 @@ After that come records, only ever added at the end:
 
 - **Object**: up to 4 MB of a file, or the extended attributes and access list of a file, as JSON.
   Identical objects are stored once.
-- **List**: what was added to the catalog, one JSON object per line.
+- **List**: what was added to the catalog, one JSON object per line. An object that was damaged can be stored again. A later list
+  then has it with the same id and another place, and the last one counts.
 - **Commit**: JSON with a sequence number, where its lists are and where the previous commit is.
   If `full` is true, its lists hold the entire catalog and nothing earlier is needed.
   `listHashes` and `previousHash` say what is in those places: the hash from the header of each record, in hex. Without them,

@@ -171,7 +171,7 @@ extension Repository {
         case .continuing(let id):
             guard let c = all.first(where: { $0.id == id }) else { throw BackupError("There is no computer \(id) in this backup") }
             new = c.config
-            new.schedule = nil  // turned on by the user, on the Mac it is for
+            (new.schedule, new.cleanupSchedule) = (nil, nil)  // turned on by the user, on the Mac it is for
             home.setClaim(.place(id), config.name)
         case .new(let sources, let excludedPaths, let followLinks):
             new = BackupConfig(name: config.name, destination: config.destination, sources: sources, excludedPaths: excludedPaths, followLinks: followLinks)

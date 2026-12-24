@@ -45,29 +45,14 @@ struct SchedulePage: View {
                     Text("Every week").tag(Schedule.Kind?.some(.weekly))
                     Text("Every month").tag(Schedule.Kind?.some(.monthly))
                 }
-                switch schedule?.kind {
-                case .hours:
-                    Picker("Every", selection: shown.hours) { ForEach([1, 2, 3, 4, 6, 8, 12], id: \.self) { Text(Format.count($0, "hour")).tag($0) } }
-                    time("Starting at", Binding(get: { shown.wrappedValue.start ?? 0 }, set: { shown.wrappedValue.start = $0 }))
-                case .daily: time("At", shown.time)
-                case .twiceDaily:
-                    time("At", shown.time)
-                    time("And at", shown.secondTime)
-                case .weekly:
-                    LabeledContent("On") { HStack(spacing: 4) { ForEach(Self.week, id: \.self) { day($0) } } }
-                    time("At", shown.time)
-                case .monthly:
-                    Picker("On day", selection: shown.monthDay) { ForEach(1...31, id: \.self) { Text("\($0)").tag($0) } }
-                    time("At", shown.time)
-                case nil: EmptyView()
-                }
+                if schedule != nil { ScheduleTimes(schedule: shown) }
             } footer: {
                 if schedule != nil {
                     Text("It also runs when TurnBackTime isn't open. If the Mac is asleep, off, or away from the network drive at that time, the backup runs as soon as it can.")
                         .foregroundStyle(.secondary)
                 }
             }
-            if config.needsAgent, model.blocked != Blocked() { BlockedSection(blocked: model.blocked, hasSchedule: schedule != nil) }
+            if config.needsAgent, model.blocked != Blocked() { BlockedSection(blocked: model.blocked, hasSchedule: config.hasSchedule) }
             if schedule != nil {
                 Section {
                     Toggle("Don't start on battery power", isOn: shown.onlyOnPower)
@@ -92,6 +77,42 @@ struct SchedulePage: View {
         .formStyle(.grouped)
     }
 
+    static func describe(_ s: Schedule) -> String {
+        let at = ScheduleTimes.date(s.time).formatted(date: .omitted, time: .shortened)
+        switch s.kind {
+        case .hours:
+            let every = s.hours == 1 ? "Every hour" : "Every \(s.hours) hours"
+            return s.firstTime == 0 ? every : every + ", from \(ScheduleTimes.date(s.firstTime).formatted(date: .omitted, time: .shortened))"
+        case .daily: return "Every day at \(at)"
+        case .twiceDaily: return "Every day at \(at) and \(ScheduleTimes.date(s.secondTime).formatted(date: .omitted, time: .shortened))"
+        case .weekly: return ScheduleTimes.week.filter(s.weekdays.contains).map { Calendar.current.shortWeekdaySymbols[$0 - 1] }.formatted(.list(type: .and)) + " at \(at)"
+        case .monthly: return "Day \(s.monthDay) of the month at \(at)"
+        }
+    }
+}
+
+/// The days and times of a schedule, for a backup or a cleanup.
+struct ScheduleTimes: View {
+    @Binding var schedule: Schedule
+
+    var body: some View {
+        switch schedule.kind {
+        case .hours:
+            Picker("Every", selection: $schedule.hours) { ForEach([1, 2, 3, 4, 6, 8, 12], id: \.self) { Text(Format.count($0, "hour")).tag($0) } }
+            time("Starting at", Binding(get: { schedule.start ?? 0 }, set: { schedule.start = $0 }))
+        case .daily: time("At", $schedule.time)
+        case .twiceDaily:
+            time("At", $schedule.time)
+            time("And at", $schedule.secondTime)
+        case .weekly:
+            LabeledContent("On") { HStack(spacing: 4) { ForEach(Self.week, id: \.self) { day($0) } } }
+            time("At", $schedule.time)
+        case .monthly:
+            Picker("On day", selection: $schedule.monthDay) { ForEach(1...31, id: \.self) { Text("\($0)").tag($0) } }
+            time("At", $schedule.time)
+        }
+    }
+
     private func time(_ label: String, _ minutes: Binding<Int>) -> some View {
         DatePicker(label, selection: Binding(
             get: { Self.date(minutes.wrappedValue) },
@@ -101,28 +122,15 @@ struct SchedulePage: View {
 
     private func day(_ n: Int) -> some View {
         Toggle(Calendar.current.shortWeekdaySymbols[n - 1], isOn: Binding(
-            get: { shown.wrappedValue.weekdays.contains(n) },
-            set: { on in if on { shown.wrappedValue.weekdays.insert(n) } else { shown.wrappedValue.weekdays.remove(n) } }
+            get: { schedule.weekdays.contains(n) },
+            set: { on in if on { schedule.weekdays.insert(n) } else { schedule.weekdays.remove(n) } }
         )).toggleStyle(.button)
     }
 
     /// Starting with the day that weeks start with here.
-    private static var week: [Int] { (0..<7).map { (Calendar.current.firstWeekday - 1 + $0) % 7 + 1 } }
+    static var week: [Int] { (0..<7).map { (Calendar.current.firstWeekday - 1 + $0) % 7 + 1 } }
 
-    private static func date(_ minutes: Int) -> Date { Calendar.current.date(bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: Date()) ?? Date() }
-
-    static func describe(_ s: Schedule) -> String {
-        let at = date(s.time).formatted(date: .omitted, time: .shortened)
-        switch s.kind {
-        case .hours:
-            let every = s.hours == 1 ? "Every hour" : "Every \(s.hours) hours"
-            return s.firstTime == 0 ? every : every + ", from \(date(s.firstTime).formatted(date: .omitted, time: .shortened))"
-        case .daily: return "Every day at \(at)"
-        case .twiceDaily: return "Every day at \(at) and \(date(s.secondTime).formatted(date: .omitted, time: .shortened))"
-        case .weekly: return week.filter(s.weekdays.contains).map { Calendar.current.shortWeekdaySymbols[$0 - 1] }.formatted(.list(type: .and)) + " at \(at)"
-        case .monthly: return "Day \(s.monthDay) of the month at \(at)"
-        }
-    }
+    static func date(_ minutes: Int) -> Date { Calendar.current.date(bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: Date()) ?? Date() }
 }
 
 /// Shown when macOS doesn't let us run by ourselves, or say anything.

@@ -1,18 +1,18 @@
 import SwiftUI
 import TurnBackTimeCore
 
-/// One line for every backup, newest first. A click shows what it did.
+/// One line for every backup and cleanup, newest first. A click shows what it did.
 struct LogTab: View {
     @ObservedObject var backup: BackupModel
     @State var open: Set<LogEntry.ID> = []
 
     var body: some View {
-        if backup.activity.isEmpty {
-            ContentUnavailableView("Nothing in the Log Yet", systemImage: "list.bullet", description: Text("Every backup gets a line here, with what it did."))
+        if backup.log.isEmpty {
+            ContentUnavailableView("Nothing in the Log Yet", systemImage: "list.bullet", description: Text("Every backup and cleanup gets a line here, with what it did."))
         } else {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
-                    ForEach(LogDay.days(backup.activity)) { day in
+                    ForEach(LogDay.days(backup.log)) { day in
                         Section {
                             ForEach(day.entries) { entry in
                                 LogRow(backup: backup, entry: entry, isOpen: Binding(get: { open.contains(entry.id) }, set: { if $0 { open.insert(entry.id) } else { open.remove(entry.id) } }))
@@ -42,6 +42,7 @@ struct LogEntry: Identifiable {
     /// What happened, in a few words.
     var summary: String {
         let a = activity
+        if let c = a.cleanup { return Self.describe(c, a) }
         if a.cause == .unreachable { return "Waiting for the drive" }
         if a.cause == .busy { return "Waiting for another computer" }
         if !a.cancelled, let error = a.error { return error.split(separator: "\n").first.map(String.init) ?? "Failed" }
@@ -54,6 +55,15 @@ struct LogEntry: Identifiable {
         if a.offline == true { parts.append("kept on this Mac") }
         if !a.warnings.isEmpty { parts.append(Format.count(a.warnings.count, "warning")) }
         return parts.isEmpty ? "Backed up" : parts.joined(separator: ", ")
+    }
+
+    private static func describe(_ c: Activity.Cleanup, _ a: Activity) -> String {
+        if a.cancelled { return "Cleanup stopped, nothing was deleted" }
+        if let error = a.error { return "Cleanup failed: \(error.split(separator: "\n").first ?? "")" }
+        var parts = [c.versions == 0 ? "Cleaned up, no old versions to delete" : "Cleaned up, \(Format.count(Int(c.versions), "old version")) deleted"]
+        if c.freed > 0 { parts.append("\(Format.size(c.freed)) freed") }
+        if !a.warnings.isEmpty { parts.append(Format.count(a.warnings.count, "warning")) }
+        return parts.joined(separator: ", ")
     }
 
     var duration: TimeInterval { activity.finished.timeIntervalSince(activity.started) }
@@ -96,7 +106,9 @@ private struct LogRow: View {
                     StatusIcon(activity: entry.activity).frame(width: 20)
                     Text(Format.time(entry.activity.finished)).monospacedDigit().foregroundStyle(.secondary).frame(minWidth: 42, alignment: .leading)
                     Text(entry.summary).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                    if let r = entry.activity.run {
+                    if entry.activity.cleanup != nil {
+                        Text(Format.duration(entry.duration)).monospacedDigit().foregroundStyle(.secondary).fixedSize().frame(minWidth: 95, alignment: .trailing)
+                    } else if let r = entry.activity.run {
                         if r.bytesStored > 0 { Text(Format.compressed(r.bytesRead, to: r.bytesStored)).monospacedDigit().foregroundStyle(.secondary).fixedSize() }
                         Text(Format.duration(entry.duration)).monospacedDigit().foregroundStyle(.secondary).fixedSize().frame(minWidth: 95, alignment: .trailing)
                     }
@@ -121,6 +133,7 @@ private struct LogDetails: View {
         let a = entry.activity
         VStack(alignment: .leading, spacing: 10) {
             if let error = a.error, !a.cancelled { Text(error).textSelection(.enabled) }
+            if a.cleanup != nil, a.error == nil { Text("This deleted what no longer has to be kept by the settings under Cleanup, and made room in data files that were mostly unused.").foregroundStyle(.secondary) }
             if let r = a.run {
                 Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 5) {
                     row("New files", a.count(.new).formatted(), "Read", Format.size(r.bytesRead))

@@ -70,6 +70,64 @@ final class SharingTests: XCTestCase {
         try s.dataFiles().reduce(0) { try $0 + Disk.status(s.destination + "/" + $1).st_size }
     }
 
+    /// A computer that did nothing since another one cleaned up still finds everything.
+    func testReadingAfterACleanupElsewhere() throws {
+        for rounds in [1, 5] {  // with its own last commit still there, and gone
+            let s = try Sandbox(), a = try Machine("a", s), b = try Machine("b", s)
+            try b.write("mine", random(300_000))
+            try b.create()
+            try b.backup()
+            try a.join()
+            for _ in 0..<5 { try a.write("busy", random(1_500_000)); try a.backup() }
+            try b.write("mine", random(300_000))
+            try b.backup()
+            for _ in 0..<rounds { try a.write("busy", random(1_500_000)); try a.backup() }
+            var config = try a.home.load("Test")
+            config.keepVersions = 1
+            try a.home.save(config)
+            let before = Set(try s.dataFiles())
+            XCTAssertGreaterThan(try a.open().cleanup(minimumWaste: 0, now: Date() + 31 * 86400).rewrittenFiles, 0)
+            XCTAssertFalse(before.isSubset(of: try s.dataFiles()))
+            let end = try b.open().catalog.head()
+            if rounds == 5 { XCTAssertFalse(try s.dataFiles().contains(DataFile.name(end.end.file))) }
+
+            let copy = b.root + "/copy-of-b"
+            try FileManager.default.copyItem(atPath: b.home.path, toPath: copy)
+            XCTAssertEqual(try Repository(named: "Test", home: Home(path: copy)).verify().problems, [], "no false alarm")
+            try b.assertRestores("rounds \(rounds)")
+            XCTAssertNotEqual(try b.open().catalog.head(), end)
+            XCTAssertEqual(try b.versions().values.map(\.count), [2], "its own rules")
+            try b.assertRestores(from: a)
+            try b.write("mine", "new")
+            try b.backup()
+            try a.backup()
+            for m in [a, b] { try m.assertRestores(); XCTAssertEqual(try m.open().verify().problems, []) }
+        }
+    }
+
+    /// While a backup of this Mac is at work, that has the catalog.
+    func testReadingDuringABackup() throws {
+        let s = try Sandbox(), a = try Machine("a", s), b = try Machine("b", s)
+        try b.write("mine", random(300_000))
+        try b.create()
+        try b.backup()
+        try a.join()
+        try a.write("x", "1")
+        try a.backup()
+        let writing = try b.open(), before = try writing.catalog.head()
+        try b.assertRestores()
+        XCTAssertEqual(try b.open().catalog.head(), before, "nothing is missing, so there was no need to look")
+        let reading = try b.open()
+        try reading.openShare()
+        try writing.lock()
+        XCTAssertFalse(try reading.followTheShare())
+        writing.unlock()
+        XCTAssertFalse(try reading.followTheShare(onlyIfNeeded: true))
+        XCTAssertTrue(try reading.followTheShare())
+        XCTAssertFalse(try reading.followTheShare(), "only once")
+        XCTAssertNotEqual(try b.open().catalog.head(), before)
+    }
+
     func testFilesInCommonAreStoredOnce() throws {
         let s = try Sandbox(), a = try Machine("a", s), b = try Machine("b", s)
         let common = random(9 << 20)

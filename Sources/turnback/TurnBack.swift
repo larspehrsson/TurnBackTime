@@ -63,6 +63,14 @@ func fullPath(_ path: String) -> String {
 
 func size(_ bytes: Int64) -> String { ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
 
+/// For a line that keeps updating: 2.70 GB and not 2.7 GB, so that the rest of it doesn't move back and forth.
+func steadySize(_ bytes: Int64) -> String {
+    let f = ByteCountFormatter()
+    f.countStyle = .file
+    f.zeroPadsFractionDigits = true
+    return f.string(fromByteCount: bytes)
+}
+
 func when(_ date: Date) -> String {
     let f = DateFormatter()
     f.dateFormat = "yyyy-MM-dd HH:mm:ss"
@@ -151,7 +159,7 @@ struct Run: ParsableCommand {
         let start = Date()
         let r = try unlocking(repo) {
             try Backup.run(repo, dryRun: dryRun, log: note, progress: { p in
-                line.show("\(count(p.filesSeen, "file")) checked, \(size(p.bytesRead)) read, \(size(p.bytesStored)) stored")
+                line.show("\(count(p.filesSeen, "file")) checked, \(steadySize(p.bytesRead)) read, \(steadySize(p.bytesStored)) stored")
             })
         }
         line.clear()
@@ -239,7 +247,7 @@ struct RestoreCommand: ParsableCommand {
         let repo = try whose.apply(backup.open())
         let r = try unlocking(repo) {
             try Restore.run(repo, path: fullPath(path), selection: selection, to: folder.map(fullPath), overwrite: overwrite) {
-                line.show("\(count($0.restored, "file")) restored, \(size($0.bytes))")
+                line.show("\(count($0.restored, "file")) restored, \(steadySize($0.bytes))")
             }
         }
         line.clear()
@@ -275,22 +283,35 @@ struct Status: ParsableCommand {
 }
 
 struct Verify: ParsableCommand {
-    static let configuration = CommandConfiguration(abstract: "Read the backup and check that nothing is damaged.")
+    static let configuration = CommandConfiguration(
+        abstract: "Read the backup and check that nothing is damaged.",
+        discussion: "With --repair, what is damaged is stored again from files that are still the same on this Mac.")
 
     @OptionGroup var backup: BackupName
     @Option(help: "Check only a random part, in percent.") var sample = 100.0
+    @Flag(help: "Repair what is damaged, as far as this Mac still has it.") var repair = false
 
     func run() throws {
         let line = ProgressLine()
         let repo = try backup.open()
         let r = try unlocking(repo) {
-            try repo.verify(percent: sample) { line.show("\(size($0.bytes)) checked, \(count($0.problems.count, "problem"))") }
+            try repo.verify(percent: sample, repairing: repair, log: { line.clear(); note($0) }) {
+                line.show("\(steadySize($0.bytes)) checked, \(count($0.problems.count, "problem"))")
+            }
         }
         line.clear()
         print("Checked \(count(r.checked, "stored item")), \(size(r.bytes)).")
-        guard !r.problems.isEmpty else { print("Everything is fine."); return }
+        if r.repaired > 0 { print("Repaired \(count(r.repaired, "problem")) with what is on this Mac.") }
+        guard !r.problems.isEmpty else { print("Everything is fine\(r.repaired > 0 ? " now" : "")."); return }
         show("Problems (\(r.problems.count)):", r.problems, limit: 20)
         show("Files with a damaged version (\(r.affected.count)):", r.affected, limit: 50)
+        if let why = r.repairError {
+            print("Repairing stopped: \(why)")
+        } else if repair {
+            print("This Mac doesn't have the rest any more. If another computer has it, run this there too.")
+        } else {
+            print("To repair what is still the same on this Mac, run: turnback verify --repair --backup \"\(repo.config.name)\"")
+        }
         throw ExitCode.failure
     }
 }

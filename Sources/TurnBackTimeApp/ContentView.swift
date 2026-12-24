@@ -188,7 +188,7 @@ struct BottomBar: View {
             Spacer()
             Button(details ? "Hide Details" : "Show Details") { details.toggle() }.buttonStyle(.link).fixedSize()
             Group {
-                if case .backup = backup.work {
+                if backup.canStop {
                     Button(backup.stopping ? "Stopping…" : "Stop") { backup.stopBackup() }.disabled(backup.stopping)
                 } else {
                     Button("Back Up Now") { backup.backUp() }.buttonStyle(.borderedProminent).disabled(backup.isBusy)

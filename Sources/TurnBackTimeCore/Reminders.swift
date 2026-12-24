@@ -2,7 +2,7 @@ import Foundation
 
 /// Something about a backup that the user should hear about.
 public struct Notice: Equatable {
-    public enum Kind: String { case failed, overdue, warnings, other }
+    public enum Kind: String { case failed, overdue, warnings, other, cleanup }
 
     public var kind: Kind
     public var backup: String
@@ -25,8 +25,11 @@ extension Schedule {
 }
 
 extension BackupConfig {
+    /// Whether anything runs without the user starting it.
+    public var hasSchedule: Bool { schedule != nil || cleanupSchedule != nil }
+
     /// Whether macOS has to start us now and then.
-    public var needsAgent: Bool { schedule != nil || remindDays > 0 }
+    public var needsAgent: Bool { hasSchedule || remindDays > 0 }
 
     /// For how many days nothing was backed up, when that is too long. Nil when all is well.
     func daysLate(since last: Date, _ now: Date, limit: Int) -> Int? {
@@ -141,6 +144,18 @@ struct Reminders {
         guard let first = new.first else { return }
         say(.warnings, "“\(config.name)” was backed up, but not everything", first + (new.count > 1 ? "\nAnd \((new.count - 1).formatted()) more. See the Log." : ""))
     }
+
+    /// `known` are the problems of earlier cleanups. A damaged file is found again every time.
+    /// `hadProblems` is about the last one.
+    mutating func cleanedUp(_ problems: [String], known: Set<String>, hadProblems: Bool) {
+        if problems.isEmpty && hadProblems { solved.append(Notice.id(.cleanup, config.name)) }
+        let new = problems.filter { !known.contains($0) }
+        guard let first = new.first else { return }
+        say(.cleanup, "“\(config.name)” was cleaned up, but with problems", first + (new.count > 1 ? "\nAnd \((new.count - 1).formatted()) more. See the Log." : ""))
+    }
+
+    /// It stopped trying, until the next time that a cleanup is due.
+    mutating func notCleanedUp(_ error: String) { say(.cleanup, "“\(config.name)” wasn't cleaned up", error) }
 
     /// Once a day until there is a backup.
     mutating func look(_ log: [Activity], _ reason: Reason) {

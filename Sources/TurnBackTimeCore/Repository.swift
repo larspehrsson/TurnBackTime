@@ -62,6 +62,8 @@ public final class Repository {
     /// How often a computer shows that it is at work, and when others may go on without it.
     var lockBeat: TimeInterval = 60
     var lockExpires: TimeInterval = 15 * 60
+    /// How often a repair looks whether it can begin.
+    var repairWait: TimeInterval = 5
 
     /// Whose files are shown and restored. Nil for this Mac.
     public var viewing: Int64?
@@ -126,7 +128,7 @@ public final class Repository {
         var config = try JSON.decoder().decode(BackupConfig.self, from: cipher.openSettings(data))
         config.destination = destination
         config.share = share ?? NetworkShare.containing(destination)
-        config.schedule = nil  // turned on by the user, on the Mac it is for
+        (config.schedule, config.cleanupSchedule) = (nil, nil)  // turned on by the user, on the Mac it is for
         guard !Disk.exists(home.configPath(config.name)) else { throw BackupError("There already is a backup called \"\(config.name)\" on this Mac") }
         forgetWhatItWas(home, config.name)
         try home.save(config)
@@ -412,6 +414,12 @@ public final class Repository {
         public var errorDescription: String? { description }
     }
 
+    /// Another process on this Mac is writing to the backup now.
+    struct BusyHere: Error, CustomStringConvertible, LocalizedError {
+        var description: String
+        var errorDescription: String? { description }
+    }
+
     private static func readLock(_ path: String) -> (data: Data, lock: Lock?)? {
         guard let file = try? File(path, O_RDONLY) else { return nil }
         _ = fcntl(file.fd, F_NOCACHE, 1)
@@ -497,11 +505,28 @@ public final class Repository {
         throw BackupError("Can't lock the backup")
     }
 
+    private var readingPath: String { home.folder(config.name) + "/reading" }
+
+    /// As long as somebody has this, no cleanup starts on this Mac. A restore or a check reads for
+    /// a long time without the lock, and a cleanup on a schedule would delete what it still needs.
+    /// Not having it is no reason to fail.
+    func keepFromCleanup() -> AnyObject? {
+        guard let file = try? File(readingPath, O_RDWR | O_CREAT) else { return nil }
+        // At most this waits for somebody who only looks.
+        return flock(file.fd, LOCK_SH) == 0 ? file : nil
+    }
+
+    /// Only looks: what starts to read during a cleanup finds everything in its new place.
+    func isBeingRead() -> Bool {
+        guard let file = try? File(readingPath, O_RDWR | O_CREAT) else { return false }
+        return flock(file.fd, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK
+    }
+
     /// Keeps other processes on this Mac away.
     private func lockHere() throws {
         let path = home.folder(config.name) + "/lock"
         let local = try File(path, O_RDWR | O_CREAT)
-        guard flock(local.fd, LOCK_EX | LOCK_NB) == 0 else { throw BackupError("\"\(config.name)\" is already being used by another TurnBackTime process") }
+        guard flock(local.fd, LOCK_EX | LOCK_NB) == 0 else { throw BusyHere(description: "\"\(config.name)\" is already being used by another TurnBackTime process") }
         localLock = local
     }
 
@@ -702,12 +727,39 @@ public final class Repository {
         }
     }
 
+    /// Before reading without the lock: another computer can have cleaned up since our last backup, and
+    /// then much is in another place than this Mac's catalog says. This only reads the share, so others
+    /// can go on. Returns whether there was anything new.
+    ///
+    /// With `onlyIfNeeded`, that is when data files are gone that this Mac's catalog still refers to.
+    /// Looking for what is new can take long while another computer is writing.
+    func followTheShare(onlyIfNeeded: Bool = false) throws -> Bool {
+        // What waits here first has to be copied, and that is for the next backup.
+        guard !isOffline, try catalog.base() == nil, !isMoved else { return false }
+        let before = try catalog.head()
+        guard before.sequence > 0 else { return false }
+        let files = try dataFiles()
+        if onlyIfNeeded {
+            guard try catalog.db.query("SELECT DISTINCT file FROM objects", [], { Int($0.int(0)) }).contains(where: { files[$0] == nil }) else { return false }
+        } else if try isNewest(before, files) { return false }
+        // Somebody else on this Mac is writing, and has done this already.
+        do { try lockHere() } catch { return false }
+        defer { unlock() }
+        try synchronize { _ in }
+        return try catalog.head() != before
+    }
+
+    /// Whether the share has nothing after this commit, and still has it.
+    private func isNewest(_ head: Catalog.Head, _ files: [Int: Int64]) throws -> Bool {
+        try files[head.end.file] == head.end.offset && files.keys.max() == head.end.file && hasCommit(head, reader, files)
+    }
+
     private func catchUp(log: (String) -> Void) throws {
         let head = try catalog.head()
         let files = try dataFiles()
         let reader = self.reader
+        if try head.sequence > 0 && isNewest(head, files) { return }
         let isKnown = try head.sequence == 0 || hasCommit(head, reader, files)
-        if head.sequence > 0, isKnown, files[head.end.file] == head.end.offset && files.keys.max() == head.end.file { return }
         let newest = try newestCommit(reader, files: files, after: head)
         guard isKnown else {
             // Never go back to something older by ourselves.

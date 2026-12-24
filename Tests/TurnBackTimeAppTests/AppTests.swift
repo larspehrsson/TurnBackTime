@@ -838,6 +838,14 @@ final class AppTests: XCTestCase {
             "It broke", "Waiting for the drive", "Waiting for another computer", "Stopped", "Backed up",
             "2 new, 3 renamed", "1 changed, 2 renamed, 2 deleted",
         ])
+        func cleaned(_ versions: Int64, _ freed: Int64, _ change: (inout Activity) -> Void = { _ in }) -> String {
+            LogDay.days([entry(0) { ($0.run, $0.cleanup) = (nil, .init(versions: versions, freed: freed)); change(&$0) }])[0].entries[0].summary
+        }
+        XCTAssertEqual(cleaned(0, 0), "Cleaned up, no old versions to delete")
+        XCTAssertEqual(cleaned(1, 0) { $0.warnings = ["a"] }, "Cleaned up, 1 old version deleted, 1 warning")
+        XCTAssertEqual(cleaned(12, 3_000_000), "Cleaned up, 12 old versions deleted, \(Format.size(3_000_000)) freed")
+        XCTAssertEqual(cleaned(0, 0) { $0.error = "It broke\nbadly" }, "Cleanup failed: It broke")
+        XCTAssertEqual(cleaned(0, 0) { ($0.error, $0.cancelled) = ("Stopped", true) }, "Cleanup stopped, nothing was deleted")
         let ids = days.flatMap(\.entries).map(\.id)
         XCTAssertEqual(Set(ids.map(AnyHashable.init) + days.map { AnyHashable($0.id) }).count, all.count + days.count, "days and lines too")
         // A new line on top changes nothing about the others.
@@ -851,6 +859,40 @@ final class AppTests: XCTestCase {
         window.contentView = NSHostingView(rootView: LogTab(backup: model, open: Set(LogDay.days(model.activity).flatMap(\.entries).map(\.id))))
         window.contentView?.layoutSubtreeIfNeeded()
         window.contentView?.display()
+    }
+
+    /// A cleanup gets a line in the log, and changes nothing about when the last backup was.
+    @MainActor func testCleanupInTheLog() throws {
+        let model = try makeBackup()
+        let backups = model.activity.count, last = try XCTUnwrap(model.lastSuccess).finished
+        XCTAssertEqual(model.log.count, backups)
+        _ = try Repository(model.config, home: model.home).cleanup()
+        model.checkElsewhere()
+        XCTAssertEqual(model.log.count, backups + 1)
+        XCTAssertNotNil(model.log.first?.cleanup)
+        XCTAssertEqual(model.activity.count, backups)
+        XCTAssertEqual(model.lastSuccess?.finished, last)
+    }
+
+    /// One on a schedule runs in another process. The app shows it, and can stop it.
+    @MainActor func testCleanupElsewhere() throws {
+        let model = try makeBackup(), program = root + "/turnback-test"
+        try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: program)
+        let other = Process()
+        other.executableURL = URL(fileURLWithPath: program)
+        other.arguments = ["60"]
+        try other.run()
+        defer { other.terminate() }
+        model.home.setRunning(Running(process: other.processIdentifier, started: Date(), cleaning: true), model.name)
+        model.checkElsewhere()
+        guard case .cleanup = model.work else { return XCTFail("\(String(describing: model.work))") }
+        XCTAssertTrue(model.isElsewhere)
+        XCTAssertTrue(model.canStop)
+        model.stopBackup()
+        wait("stopped") { !other.isRunning }
+        model.checkElsewhere()
+        XCTAssertFalse(model.isBusy)
+        XCTAssertFalse(model.canStop)
     }
 
     /// What the app tells macOS about itself is in the build script, where nothing else checks it.
@@ -1023,8 +1065,17 @@ final class AppTests: XCTestCase {
             change(&a)
             model.home.add(a, to: "Empty")
         }
+        for (hours, change) in [
+            (2, { $0.cleanup = .init(versions: 1240, freed: 3_400_000_000) }),
+            (27, { $0.warnings = ["Damaged data in data-0003 at 48120. data-0003 is kept as it is"] }),
+        ] as [(Double, (inout Activity) -> Void)] {
+            var a = Activity(started: Date() - hours * 3600 - 95, finished: Date() - hours * 3600)
+            a.cleanup = .init()
+            change(&a)
+            model.home.add(a, to: "Empty")
+        }
         log.refresh()
-        let lines = LogDay.days(log.activity).flatMap(\.entries)
+        let lines = LogDay.days(log.log).flatMap(\.entries)
         let bar = UserDefaults.standard.object(forKey: "details")
         defer { UserDefaults.standard.set(bar, forKey: "details") }
         UserDefaults.standard.set(true, forKey: "details")
@@ -1040,6 +1091,8 @@ final class AppTests: XCTestCase {
         filled.schedule = Schedule()
         filled.schedule?.kind = .weekly
         filled.schedule?.weekdays = [2, 4, 6]
+        filled.cleanupSchedule = Schedule()
+        filled.cleanupSchedule?.kind = .monthly
         try model.save(filled)
         UserDefaults.standard.set("Backup", forKey: "tab")
         try draw("scheduled", BackupView(backup: model).frame(width: 800, height: 700))
