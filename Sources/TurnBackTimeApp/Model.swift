@@ -105,17 +105,37 @@ final class AppModel: ObservableObject {
 
     var selected: BackupModel? { backups.first { $0.name == selection } }
 
-    /// Asks first. The safe choice is the first button, so that Return never deletes anything.
+    /// What to ask about, once that is known.
+    private var deleting: BackupModel?
+
+    /// Asks first.
     func delete(_ backup: BackupModel) {
-        guard !backup.isBusy else { return }
+        guard !backup.isBusy, deleting == nil else { return }
+        deleting = backup
+        // Others can have joined since this Mac last looked, or one can have taken its place. When the
+        // drive doesn't answer soon, this asks with what is known. Files of others stay in any case.
+        let ask = {
+            guard self.deleting === backup else { return }
+            self.deleting = nil
+            self.confirmDeleting(backup)
+        }
+        backup.lookForNew(then: ask)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: ask)
+    }
+
+    /// The safe choice is the first button, so that Return never deletes anything.
+    private func confirmDeleting(_ backup: BackupModel) {
+        guard !backup.isBusy, backups.contains(where: { $0 === backup }) else { return }
         let waiting = backup.summary?.waiting ?? 0
         let others = backup.others.map { "“\($0.name)”" }.joined(separator: ", ")
         let alert = NSAlert()
         alert.alertStyle = .critical
         alert.messageText = "Delete the backup “\(backup.name)”?"
+        let what = if let why = backup.noPlace { "\(why), so there is nothing of it to delete." }
+            else if others.isEmpty { "“Delete Backup” deletes every version stored in \(backup.config.destination), also of files you no longer have. This can't be undone." }
+            else { "“Delete This Mac's Files” deletes every version of this Mac's files from \(backup.config.destination), also of files you no longer have. The files of \(others) stay. This can't be undone." }
         alert.informativeText = """
-            \(others.isEmpty ? "“Delete Backup” deletes every version stored in \(backup.config.destination), also of files you no longer have."
-                : "“Delete This Mac's Files” deletes every version of this Mac's files from \(backup.config.destination), also of files you no longer have. The files of \(others) stay.") This can't be undone.
+            \(what)
 
             “Remove from List” only makes this Mac forget it. You can add it again with File > Use Existing Backup.
 
@@ -123,7 +143,7 @@ final class AppModel: ObservableObject {
             """ + (waiting == 0 ? "" : "\n\n\(Format.size(waiting)) of new versions is only on this Mac, waiting to be copied to the drive. Both choices delete that.")
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Remove from List")
-        alert.addButton(withTitle: others.isEmpty ? "Delete Backup" : "Delete This Mac's Files").hasDestructiveAction = true
+        if backup.noPlace == nil { alert.addButton(withTitle: others.isEmpty ? "Delete Backup" : "Delete This Mac's Files").hasDestructiveAction = true }
         switch alert.runModal() {
         case .alertSecondButtonReturn: remove(backup, deletingData: false)
         case .alertThirdButtonReturn: remove(backup, deletingData: true)
@@ -165,6 +185,8 @@ final class BackupModel: ObservableObject, Identifiable {
     private(set) var browsed: Repository
     /// The other computers in this backup.
     @Published private(set) var others: [Computer] = []
+    /// Why this Mac has no files of its own in this backup, if that is so.
+    @Published private(set) var noPlace: String?
     /// When each of them last made a complete backup, as far as this Mac knows.
     @Published private(set) var othersLastRun: [Int64: Date] = [:]
     /// Whose files the Recovery tab shows. Nil for this Mac.
@@ -187,6 +209,9 @@ final class BackupModel: ObservableObject, Identifiable {
     @Published var showing: Shown?
     /// What the Recovery tab should go to and select.
     @Published var reveal: [String] = []
+    /// Whether it is finding out what the other computers did since, and why that didn't work the last time.
+    @Published private(set) var isHearing = false
+    @Published private(set) var whyOld: String?
     /// Whether the drive can't be reached now. Nil when that isn't known.
     @Published private(set) var isAway: Bool?
     /// Whether the settings are open.
@@ -251,15 +276,44 @@ final class BackupModel: ObservableObject, Identifiable {
     /// until then, unless the user asks to look `again`.
     func checkDrive(again: Bool = false, then: @escaping () -> Void = {}) {
         if again { isAway = nil }
-        guard !isLooking else { return }
-        isLooking = true
+        looking.append(then)
+        guard looking.count == 1 else { return }
         let config = config, home = home
         DispatchQueue.global(qos: .userInitiated).async {
             let away = (try? Repository(config, home: home))?.isDriveAway() ?? false
             DispatchQueue.main.async {
-                self.isLooking = false
+                let then = self.looking
+                self.looking = []
                 if self.isAway != away { self.isAway = away }
-                then()
+                then.forEach { $0() }
+            }
+        }
+    }
+
+    /// Hears from the drive what the other computers did since this Mac last looked, and shows it when it is there.
+    func lookForNew(then: @escaping () -> Void = {}) {
+        hearing.append(then)
+        guard hearing.count == 1 else { return }
+        isHearing = true
+        func done(_ problem: String?, isNew: Bool = false) {
+            let then = hearing
+            hearing = []
+            isHearing = false
+            whyOld = problem
+            if isNew { refresh() }
+            then.forEach { $0() }
+        }
+        checkDrive {
+            if self.isAway == true { return done("The backup drive isn't connected") }
+            let config = self.config, home = self.home
+            self.line.async {
+                let result = Result { try Repository(config, home: home).lookForNew() }
+                DispatchQueue.main.async {
+                    switch result {
+                    case .success(let isNew): done(nil, isNew: isNew)
+                    case .failure(let error): done("\(error)")
+                    }
+                }
             }
         }
     }
@@ -271,7 +325,11 @@ final class BackupModel: ObservableObject, Identifiable {
         checkDrive { if self.isAway == false, isNeeded() { self.backUp(quietly: true) } }
     }
 
-    private var isLooking = false
+    /// What to do when that is known.
+    private var looking: [() -> Void] = []
+    private var hearing: [() -> Void] = []
+    /// Only one of them can use the backup at a time.
+    private let line = DispatchQueue(label: "turnbacktime.work", qos: .userInitiated)
 
     /// How much is in every folder, see `Repository.folderSizes`. Worked out in the background, and
     /// kept until something changes, so that coming back to the Recovery tab doesn't take it again.
@@ -305,10 +363,12 @@ final class BackupModel: ObservableObject, Identifiable {
         log = (try? repo.log()) ?? []
         runs = (try? repo.completeRuns()) ?? []
         others = (try? repo.others()) ?? []
+        noPlace = (try? repo.noPlace())??.description
         othersLastRun = Dictionary(uniqueKeysWithValues: ((try? repo.othersLastRun()) ?? []).map { ($0.computer.id, $0.last) })
         if let viewing, !others.contains(where: { $0.id == viewing }) { self.viewing = nil }
         browse()
         generation += 1
+        if whyOld != nil { lookForNew() }  // a backup can have solved that
     }
 
     func save(_ new: BackupConfig) throws {
@@ -327,7 +387,7 @@ final class BackupModel: ObservableObject, Identifiable {
         stopping = false
         stop.value = false
         let config = config, home = home, viewing = viewing
-        DispatchQueue.global(qos: .userInitiated).async {
+        line.async {
             let result = Result {
                 let repo = try Repository(config, home: home)
                 repo.viewing = viewing
@@ -537,7 +597,7 @@ final class BackupModel: ObservableObject, Identifiable {
             guard alert.runModal() == .alertSecondButtonReturn else { return }
             self.perform(.cleanup, title, { try $0.cleanup() }) { r in
                 self.message = Message(title: r.problems.isEmpty ? "Cleanup finished" : "Cleanup finished with problems",
-                                       text: (["\(Format.size(max(0, r.bytesBefore - r.bytesAfter))) freed."] + r.problems).joined(separator: "\n"))
+                                       text: (["\(Format.size(max(0, r.bytesBefore - r.bytesAfter))) freed."] + r.problems + r.warnings).joined(separator: "\n"))
             }
         }
     }
@@ -555,7 +615,7 @@ final class BackupModel: ObservableObject, Identifiable {
             self.perform(.cleanup, title, { try $0.cleanup(purging: path) }) { r in
                 let freed = max(0, r.bytesBefore - r.bytesAfter)
                 self.message = Message(title: r.problems.isEmpty ? "“\(name)” is deleted from the backup" : "“\(name)” is deleted from the backup, but with problems",
-                                       text: ((freed > 0 ? ["\(Format.size(freed)) freed."] : []) + r.problems).joined(separator: "\n"))
+                                       text: ((freed > 0 ? ["\(Format.size(freed)) freed."] : []) + r.problems + r.warnings).joined(separator: "\n"))
             }
         }
     }

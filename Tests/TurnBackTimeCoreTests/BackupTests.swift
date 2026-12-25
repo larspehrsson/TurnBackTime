@@ -69,6 +69,33 @@ final class BackupTests: XCTestCase {
         XCTAssertThrowsError(try s.restore("", .at(Date(timeIntervalSince1970: 0))))
     }
 
+    /// The times that are shown leave out the rest of the second.
+    func testTimesAsTheyAreShown() throws {
+        let s = try Sandbox()
+        _ = try s.create()
+        for text in ["one", "two", "three"] {
+            try s.write("a.txt", text)
+            try s.backup()
+            Thread.sleep(forTimeInterval: 1.1)
+        }
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        let v = try s.open().versions(of: s.source + "/a.txt")
+        for (version, text) in zip(v, ["three", "two", "one"]) {
+            let time = try XCTUnwrap(Restore.time(f.string(from: version.backedUp)))
+            let (path, r) = try s.restore("a.txt", .at(time))
+            XCTAssertEqual(try? String(contentsOfFile: path, encoding: .utf8), text)
+            XCTAssertEqual(r.backup, version.backedUp)
+        }
+        XCTAssertNil(try s.restore("a.txt").1.backup)
+        // Without seconds it is the whole minute, and without a time the whole day.
+        func end(_ text: String) -> String { Restore.time(text).map { f.string(from: $0) } ?? "nothing" }
+        XCTAssertEqual(end("2026-12-23 14:30:05"), "2026-12-23 14:30:06")
+        XCTAssertEqual(end("2026-12-23 14:30"), "2026-12-23 14:31:00")
+        XCTAssertEqual(end("2026-12-23"), "2026-12-24 00:00:00")
+        for text in ["", "yesterday", "2026-12-23 14", "14:30"] { XCTAssertEqual(end(text), "nothing", text) }
+    }
+
     func testDeletedFilesCanBeFoundAndRestored() throws {
         let s = try Sandbox()
         try s.write("dir/keep", "k")

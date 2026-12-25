@@ -281,9 +281,12 @@ final class Catalog {
                stored: r.int(4), raw: r.int(5))
     }
 
+    func object(ifThere id: Int64) throws -> Object? {
+        try db.query("SELECT id,hash,file,offset,stored,raw FROM objects WHERE id=?", [.int(id)], Self.object).first
+    }
+
     func object(_ id: Int64) throws -> Object {
-        guard let o = try db.query("SELECT id,hash,file,offset,stored,raw FROM objects WHERE id=?", [.int(id)], Self.object).first
-        else { throw BackupError("The catalog refers to data it has no record of (object \(id))") }
+        guard let o = try object(ifThere: id) else { throw BackupError("The catalog refers to data it has no record of (object \(id))") }
         return o
     }
 

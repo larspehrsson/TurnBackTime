@@ -160,6 +160,53 @@ final class ReminderTests: XCTestCase {
                                          BackupConfig(name: "Test", destination: s.destination, sources: [source])), [source + "/a"])
     }
 
+    /// The backup is complete then, so nobody has to hear about it.
+    func testNoCopyOfTheCatalog() throws {
+        let s = try Sandbox()
+        try s.write("a", "a")
+        try hourly(s)
+        _ = try s.create()
+        let inTheWay = s.destination + "/catalog.new"
+        mkdir(inTheWay, 0o700)
+        XCTAssertEqual(look(s.home), [])
+        let last = try XCTUnwrap(s.home.activities("Test").last)
+        XCTAssertNil(last.error)
+        XCTAssertEqual(last.run?.newFiles, 1)
+        XCTAssertEqual(last.warnings.count, 1)
+        XCTAssertTrue(last.warnings.allSatisfy { $0.contains("the copy of the catalog on the drive couldn't be written") }, "\(last.warnings)")
+        XCTAssertFalse(Disk.exists(s.destination + "/lock"))
+        XCTAssertEqual(try s.open().verify().problems, [])
+        try s.assertRestores()
+        // The same after a cleanup, which has deleted what it had to.
+        try s.write("a", "b")
+        try s.backup()
+        s.config.keepVersions = 1
+        try s.home.save(s.config)
+        let r = try s.open().cleanup(minimumWaste: 0, now: Date() + 400 * 86400)
+        XCTAssertEqual(r.expiredVersions, 1)
+        XCTAssertEqual(r.problems, [])
+        XCTAssertEqual(r.warnings.count, 1)
+        XCTAssertNil(s.home.cleanups("Test").last?.error)
+        XCTAssertEqual(s.home.cleanups("Test").last?.warnings, r.warnings)
+        rmdir(inTheWay)
+        XCTAssertEqual(try s.backup().warnings, [])
+        XCTAssertTrue(Disk.exists(s.destination + "/catalog"))
+
+        // The drive goes away at that moment.
+        try s.write("a", "c")
+        let repo = try s.open(), before = try repo.catalog.head().sequence
+        repo.catalogCopyInterval = 0
+        repo.lookedAtLock = { if let head = try? repo.catalog.head(), head.sequence > before, Disk.exists(s.share) { s.unplug() } }
+        XCTAssertEqual(try Backup.run(repo).warnings.filter { $0.hasPrefix(Repository.notCopied) }.count, 1)
+        XCTAssertNil(s.home.activities("Test").last?.error)
+        try s.write("b", "b")
+        XCTAssertTrue(try s.backup().offline)
+        s.plugIn()
+        XCTAssertEqual(try s.backup().warnings, [])
+        XCTAssertEqual(try s.open().verify().problems, [])
+        try s.assertRestores()
+    }
+
     func testOtherComputers() throws {
         let s = try Sandbox(), b = try SharingTests.Machine("b", s)
         try s.write("a", "a")

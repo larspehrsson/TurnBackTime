@@ -124,7 +124,7 @@ final class TakeoverTests: XCTestCase {
 
         if let half {
             XCTAssertNoThrow(try half.commit(run: nil), label)
-            XCTAssertNoThrow(try half.finishWriting(), label)
+            half.finishWriting()
             half.endWriting()
         }
         // First what is there without any help, and then whether both can go on.

@@ -85,7 +85,11 @@ extension Repository {
             if bytes >= commitBytes { try save() }
         }
         try save()
-        if isChanged { try finishWriting() }
+        if isChanged {
+            let told = warnings.count
+            finishWriting()
+            warnings.dropFirst(told).forEach(log)
+        }
     }
 
     /// Checking can have taken hours, and would have to be done again. So while a backup is running, here

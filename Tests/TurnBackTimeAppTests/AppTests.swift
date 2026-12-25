@@ -784,6 +784,59 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(RecoveryTab.find(.everything, old, in: [:]), .everything)
     }
 
+    /// What another computer backed up since is shown without a backup of this Mac.
+    @MainActor func testNewBackupsOfAnotherComputer() throws {
+        let model = try makeBackup(), window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 800, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+        let home = Home(path: root + "/Studio Mac"), files = root + "/studio"
+        func write(_ name: String) throws { try Data("only there".utf8).write(to: URL(fileURLWithPath: files + "/" + name)) }
+        try FileManager.default.createDirectory(atPath: files, withIntermediateDirectories: true)
+        try write("theirs.txt")
+        let repo = try Repository.connect(to: model.config.destination, password: "secret", as: .new(sources: [files]), home: home)
+        let theirs = try BackupModel(name: "Test", home: home)
+        XCTAssertEqual(theirs.noPlace?.contains("no backup in “Test” yet"), true)
+        XCTAssertNil(node(tree(theirs).0, "file.txt"), "that is of another computer")
+        _ = try Backup.run(repo)
+
+        // Looking doesn't get in the way of a backup.
+        XCTAssertEqual(model.others.count, 0)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: RecoveryTab(backup: model))
+        window.orderBack(nil)
+        defer { window.close() }
+        wait("looks") { model.isHearing }
+        model.backUp()
+        wait("backup") { !model.isBusy && !model.isHearing }
+        XCTAssertNil(model.message?.text)
+        XCTAssertEqual(model.others.map(\.name), ["Studio Mac"])
+
+        try write("later.txt")
+        _ = try Backup.run(Repository(named: "Test", home: home))
+        model.viewing = model.others[0].id
+        XCTAssertNil(node(tree(model).0, "later.txt"))
+        wait("looks") { model.isHearing }
+        wait("has looked") { !model.isHearing }
+        XCTAssertNotNil(node(tree(model).0, "later.txt"))
+        XCTAssertNil(model.whyOld)
+
+        rename(root + "/share", root + "/unplugged")
+        model.lookForNew()
+        wait("has looked") { !model.isHearing }
+        XCTAssertEqual(model.whyOld, "The backup drive isn't connected")
+        XCTAssertNotNil(node(tree(model).0, "later.txt"), "what is known stays")
+
+        // What waits here has to be copied first. The backup that does it is the end of that note.
+        try self.write("folder/file.txt", "without the drive")
+        model.backUp()
+        wait("backup") { !model.isBusy && !model.isHearing }
+        rename(root + "/unplugged", root + "/share")
+        model.lookForNew()
+        wait("has looked") { !model.isHearing }
+        XCTAssertEqual(model.whyOld?.contains("wait on this Mac"), true)
+        model.backUp()
+        wait("backup") { !model.isBusy && !model.isHearing }
+        XCTAssertNil(model.whyOld)
+    }
+
     /// The bar at the bottom changes all the time then, and starts with next to nothing to say.
     @MainActor func testWindowDuringABackup() throws {
         let model = try makeBackup()
@@ -866,7 +919,7 @@ final class AppTests: XCTestCase {
         let all = [
             entry(0) { ($0.run!.newFiles, $0.run!.changedFiles, $0.run!.removedFiles) = (1234, 1, 2) },
             entry(1), entry(1),  // the same time twice
-            entry(2) { $0.run!.changedFiles = 3; $0.offline = true; $0.warnings = ["a", "b"]; $0.waitingFiles = 1 },
+            entry(2) { $0.run!.changedFiles = 3; $0.offline = true; $0.warnings = ["a", "b"]; $0.waitingFiles = 2; $0.waitingPaths = ["/a"] },
             entry(24, failed("It broke\nbadly")), entry(25, failed("away", .unreachable)), entry(26, failed("busy", .busy)),
             entry(49) { $0.cancelled = true; $0.error = "Stopped"; $0.run = nil }, entry(50) { $0.run = nil },
             entry(51) { ($0.run!.newFiles, $0.run!.removedFiles, $0.renamedFiles) = (5, 3, 3) },

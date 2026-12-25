@@ -74,6 +74,8 @@ Not hidden: record headers and trailers, so the number, kind and size of records
 
 The table `computers` has the name, settings and top folder (`root`) of each. For the first that is node 0, which has no row;
 for others a node with parent -1. `runs.computer` says who made a run, and through `versions.created_run` whose a version is.
+A new computer gets a number that no computer had before, also not one that is gone: higher than every other one, and than the
+`sequence` of the newest commit.
 Objects belong to nobody: they stay as long as a version of any computer uses them.
 
 `lock` is JSON: `machine`, `host`, `since`, `token` (random) and `beat`, a number that goes up every minute while its owner is at work.

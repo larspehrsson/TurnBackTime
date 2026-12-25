@@ -156,7 +156,11 @@ private struct LogDetails: View {
                 if showsFiles { ChangesView(backup: backup, activity: a).frame(height: 260).border(.separator) }
             }
             if a.offline == true { Text("The drive wasn't there. What is new is kept on this Mac, and copied when the drive is back.") }
-            if let n = a.waitingFiles { Text("\(Format.count(n, "file")) didn't fit on this Mac and \(n == 1 ? "waits" : "wait") for the drive.") }
+            if let n = a.waitingFiles {
+                let paths = a.waitingPaths ?? []
+                Text("\(Format.count(n, "file")) didn't fit on this Mac and \(n == 1 ? "waits" : "wait") for the drive\(paths.isEmpty ? "." : ":")")
+                if !paths.isEmpty { Text(paths.joined(separator: "\n") + (n > paths.count ? "\nAnd \((n - paths.count).formatted()) more." : "")).textSelection(.enabled) }
+            }
             ForEach(Array(a.warnings.enumerated()), id: \.offset) { Label($0.element, systemImage: "exclamationmark.triangle").textSelection(.enabled) }
             if !notAllowed.isEmpty {
                 Button("Leave These Out…") { backup.leaveOut(notAllowed) }.disabled(backup.isBusy)

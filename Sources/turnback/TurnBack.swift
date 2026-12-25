@@ -30,10 +30,24 @@ struct Whose: ParsableArguments {
     @Option(help: "The name of another computer in this backup, to use its files.") var computer: String?
 
     func apply(_ repo: Repository) throws -> Repository {
-        guard let computer else { return repo }
+        guard let computer else {
+            guard let why = try repo.noPlace() else { return repo }
+            let others = try repo.others().map(\.name).joined(separator: ", ")
+            throw BackupError("\(why). For the files of another computer, use --computer\(others.isEmpty ? " <name>" : ": \(others)")")
+        }
+        // It can have made backups since this Mac last looked, or be new.
+        var problem: Error?
+        do { _ = try unlocking(repo) { try repo.lookForNew(log: note) } } catch { problem = error }
         let all = try repo.computers()
-        guard let c = all.first(where: { $0.name == computer }) else { throw BackupError("There is no computer \"\(computer)\". There are: \(all.map(\.name).joined(separator: ", "))") }
+        guard let c = all.first(where: { $0.name == computer }) else {
+            if let problem { note("\(problem), so there can be newer computers.") }
+            throw BackupError("There is no computer \"\(computer)\". There are: \(all.map(\.name).joined(separator: ", "))")
+        }
         repo.viewing = c.id
+        if let problem {
+            let last = try repo.completeRuns().first.map { "is from \(when($0.finished))" } ?? "isn't finished yet"
+            note("\(problem). The newest backup of \(c.name) that this Mac knows of \(last).")
+        }
         return repo
     }
 }
@@ -151,7 +165,7 @@ struct Run: ParsableCommand {
 
     @OptionGroup var backup: BackupName
     @Flag(help: "Only show what would happen.") var dryRun = false
-    @Flag(help: "List every folder that is left out because it can be recreated, and every warning.") var verbose = false
+    @Flag(help: "List every folder that is left out because it can be recreated, every file that waits for the drive, and every warning.") var verbose = false
 
     func run() throws {
         let repo = try backup.open()
@@ -172,6 +186,7 @@ struct Run: ParsableCommand {
         if r.cloudOnly > 0 { print("\(count(r.cloudOnly, "item")) skipped: only in iCloud, not on this Mac.") }
         let limit = verbose ? Int.max : 10
         show("Left out, because they can be recreated (\(r.skippedFolders.count)):", dryRun || verbose ? r.skippedFolders : [], limit: limit)
+        show("Didn't fit on this Mac (\(r.waitingFiles)):", verbose ? r.waitingPaths : [], limit: limit)
         show("Warnings (\(r.warnings.count)):", r.warnings, limit: limit)
     }
 }
@@ -227,23 +242,12 @@ struct RestoreCommand: ParsableCommand {
     func validate() throws {
         if version != nil && at != nil { throw ValidationError("Use either --version or --at, not both.") }
         if whose.computer != nil && folder == nil { throw ValidationError("Files of another computer can only be restored with --to.") }
-        if let at, Self.parse(at) == nil { throw ValidationError("\"\(at)\" isn't a time. Use \"2026-12-23\" or \"2026-12-23 14:30\".") }
-    }
-
-    static func parse(_ text: String) -> Date? {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        for format in ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm"] {
-            f.dateFormat = format
-            if let d = f.date(from: text) { return d }
-        }
-        f.dateFormat = "yyyy-MM-dd"
-        return f.date(from: text).flatMap { Calendar.current.date(byAdding: .day, value: 1, to: $0)?.addingTimeInterval(-1) }
+        if let at, Restore.time(at) == nil { throw ValidationError("\"\(at)\" isn't a time. Use \"2026-12-23\" or \"2026-12-23 14:30\".") }
     }
 
     func run() throws {
         let line = ProgressLine()
-        let selection: Restore.Selection = version.map { .version($0) } ?? at.flatMap(Self.parse).map { .at($0) } ?? .latest
+        let selection: Restore.Selection = version.map { .version($0) } ?? at.flatMap(Restore.time).map { .at($0) } ?? .latest
         let repo = try whose.apply(backup.open())
         let r = try unlocking(repo) {
             try Restore.run(repo, path: fullPath(path), selection: selection, to: folder.map(fullPath), overwrite: overwrite) {
@@ -251,7 +255,7 @@ struct RestoreCommand: ParsableCommand {
             }
         }
         line.clear()
-        print("Restored \(count(r.restored, "file")), \(size(r.bytes)).")
+        print("Restored \(count(r.restored, "file")), \(size(r.bytes))\(r.backup.map { ", from the backup of \(when($0))" } ?? "").")
         show("Left alone, because they already exist (\(r.skipped.count)). Use --overwrite to replace them:", r.skipped, limit: 10)
         show("Restored, but not completely (\(r.notes.count)):", r.notes, limit: 10)
         show("Failed (\(r.failures.count)):", r.failures, limit: 50)
@@ -275,6 +279,10 @@ struct Status: ParsableCommand {
             for (i, source) in repo.config.sources.enumerated() { print("  \(i == 0 ? "Backs up    " : "            ") \(source)") }
             print("  Contents     \(count(Int(s.files), "file")), \(size(s.bytes)); \(count(Int(s.versions), "version")) in \(size(s.stored))")
             if s.waiting > 0 { print("  Waiting      \(size(s.waiting)) only on this Mac\(s.waitingSince.map { ", since \(when($0))" } ?? "")") }
+            if let last = try repo.activity().first(where: { $0.error == nil }), let n = last.waitingFiles {
+                let example = last.waitingPaths?.first
+                print("  Didn't fit   \(n == 1 ? example ?? "1 file" : count(n, "file") + (example.map { ", such as \($0)" } ?? "")). Waiting for the drive")
+            }
             print("  Last backup  \(s.lastCompleteRun.map { when($0.finished) } ?? "never")")
             if let last = s.lastRun, !last.complete { print("  Interrupted  \(when(last.finished)). Run it again to continue") }
             print("  Settings     \(home.configPath(name))")
@@ -328,6 +336,7 @@ struct Cleanup: ParsableCommand {
         print("\(dryRun ? "Would delete" : "Deleted") \(count(Int(r.expiredVersions), "old version")) and \(dryRun ? "rewrite" : "rewrote") \(count(r.rewrittenFiles, "data file")).")
         print("Size \(size(r.bytesBefore)) -> \(dryRun ? "about " : "")\(size(r.bytesAfter)).")
         show("Problems:", r.problems, limit: 20)
+        show("Warnings:", r.warnings, limit: 20)
         if !r.problems.isEmpty { throw ExitCode.failure }
     }
 }
@@ -355,6 +364,7 @@ struct Purge: ParsableCommand {
         print("Deleted. Size \(size(r.bytesBefore)) -> \(size(r.bytesAfter)).")
         if r.bytesBefore <= r.bytesAfter && plan.purgedBytes > 0 { print("The space is freed by a later cleanup, when enough around it is unused too.") }
         show("Problems:", r.problems, limit: 20)
+        show("Warnings:", r.warnings, limit: 20)
         if !r.problems.isEmpty { throw ExitCode.failure }
     }
 }
@@ -485,6 +495,11 @@ struct Delete: ParsableCommand {
             try repo.forget()
             print("Forgotten. The backup is still in \(repo.config.destination)")
             return
+        }
+        // Others can have joined since this Mac last looked, or one can have taken its place.
+        if waiting == 0 { _ = try unlocking(repo) { try repo.lookForNew(log: note) } }
+        if !allComputers, let why = try repo.noPlace() {
+            throw BackupError("\(why), so there is nothing of it to delete. To only make this Mac forget the backup: turnback delete \"\(name)\" --keep-data")
         }
         let others = try repo.others().map(\.name).joined(separator: ", ")
         if !others.isEmpty && !allComputers {

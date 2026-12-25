@@ -11,11 +11,21 @@ struct RecoveryTab: View {
     @State private var problem: Message?
 
     var body: some View {
-        if backup.runs.isEmpty && backup.others.isEmpty {
-            ContentUnavailableView("Nothing to Recover Yet", systemImage: "clock.arrow.circlepath", description: Text("After the first backup, your files show up here."))
-        } else {
-            content
+        Group {
+            if backup.runs.isEmpty && backup.others.isEmpty {
+                ContentUnavailableView("Nothing to Recover Yet", systemImage: "clock.arrow.circlepath", description: Text("After the first backup, your files show up here."))
+            } else {
+                content
+            }
         }
+        .onAppear { backup.lookForNew() }
+    }
+
+    /// Files of another computer that can be newer on the drive.
+    private var isOld: String? {
+        guard let id = backup.viewing, let why = backup.whyOld, let name = backup.others.first(where: { $0.id == id })?.name else { return nil }
+        let last = backup.browsedRuns.first.map { "is from \(Format.date($0.finished))" } ?? "isn't finished yet"
+        return "\(why). The newest backup of \(name) that this Mac knows of \(last)."
     }
 
     private var content: some View {
@@ -27,6 +37,7 @@ struct RecoveryTab: View {
                         Divider()
                         ForEach(backup.others) { Text($0.name).tag(Int64?.some($0.id)) }
                     }
+                    ProgressView().controlSize(.small).opacity(backup.isHearing ? 1 : 0).help("Looking for new backups of the other computers")
                 }
                 TextField("Search for a file or folder", text: $search).textFieldStyle(.roundedBorder)
                 menu("Show:", $moment, showing: title(moment)) {
@@ -37,9 +48,18 @@ struct RecoveryTab: View {
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 11)
-            RecoveryTree(backup: backup, moment: moment, search: search.trimmingCharacters(in: .whitespaces), generation: backup.generation,
-                         selected: $selected, reveal: backup.reveal, showVersions: { backup.showing = .init(path: $0.path) })
-                .id(backup.viewing)
+            if let isOld {
+                Label(isOld, systemImage: "clock.badge.exclamationmark").frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 18).padding(.bottom, 11)
+            }
+            if backup.viewing == nil, let why = backup.noPlace {
+                ContentUnavailableView("No Files of This Mac", systemImage: "clock.arrow.circlepath", description: Text("\(why). Choose another computer above to see its files."))
+                    .frame(maxHeight: .infinity)
+            } else {
+                RecoveryTree(backup: backup, moment: moment, search: search.trimmingCharacters(in: .whitespaces), generation: backup.generation,
+                             selected: $selected, reveal: backup.reveal, showVersions: { backup.showing = .init(path: $0.path) })
+                    .id(backup.viewing)
+            }
             Divider()
             HStack {
                 Text(selection).foregroundStyle(.secondary).lineLimit(1)
@@ -56,9 +76,11 @@ struct RecoveryTab: View {
             moment = .everything
             search = ""
         }
-        .onChange(of: backup.viewing) { moment = .everything; selected = [] }
+        .onChange(of: backup.viewing) { moment = .everything; selected = []; backup.lookForNew() }
         .onChange(of: Dictionary(backup.browsedRuns.map { ($0.id, $0.started) }, uniquingKeysWith: { $1 })) { old, new in moment = Self.find(moment, old, in: new) }
-        .onAppear { backup.checkDrive() }
+        .onChange(of: backup.noPlace) { selected = [] }
+        // The window can have been open for days.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in if backup.viewing != nil { backup.lookForNew() } }
         .sheet(item: $backup.showing, onDismiss: {
             guard let message = problem else { return }
             problem = nil
@@ -172,7 +194,7 @@ struct VersionsSheet: View {
 
     private func load() {
         let before = versions.first { $0.id == selected }
-        versions = (try? backup.browsed.versions(of: path)) ?? []
+        versions = (try? backup.browsed.versions(of: path)) ?? versions
         selected = before.flatMap { Self.find($0, in: versions) }
     }
 

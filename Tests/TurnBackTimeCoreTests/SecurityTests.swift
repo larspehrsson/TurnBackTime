@@ -299,7 +299,7 @@ final class SecurityTests: XCTestCase {
         let repo = try b.open()
         try repo.beginWriting(log: { _ in })
         try repo.commit(run: nil)
-        try repo.finishWriting()
+        repo.finishWriting()
         XCTAssertEqual(try b.open().catalog.computers().count, 2)
         try b.open().leave()
         try a.backup()

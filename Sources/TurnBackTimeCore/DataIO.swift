@@ -215,3 +215,51 @@ final class DataReader {
 
     func size(of number: Int) throws -> Int64 { try file(number).size() }
 }
+
+/// Reads for a long time without the lock. When another computer cleans up meanwhile, much is in
+/// another place, and this Mac first has to hear that from the share.
+final class FollowingReader {
+    let repo: Repository
+    private var reader: DataReader
+    private var known: Catalog.Head
+    /// What was on the share when we last looked, so that every damaged item doesn't look again.
+    private var seen: [String] = []
+    private var looked = Date.distantPast
+    private var isBehind = false
+
+    init(_ repo: Repository) throws {
+        self.repo = repo
+        reader = repo.reader
+        known = try repo.catalog.head()
+    }
+
+    /// `body` has to look up in the catalog where to read, because that can be another place the next
+    /// time. What fails the third time is really damaged.
+    func reading<T>(_ body: (DataReader) throws -> T) throws -> T {
+        for _ in 0..<2 {
+            do { return try body(reader) } catch let error as BackupError where [nil, ENOENT, ESTALE].contains(error.code) {
+                guard try hasMoved() else { throw error }
+            }
+        }
+        return try body(reader)
+    }
+
+    private func hasMoved() throws -> Bool {
+        var isUnsure = false
+        let files = ((try? Disk.list(repo.directory)) ?? []).filter { DataFile.number($0) != nil }
+        if !repo.isOffline, files != seen || Date().timeIntervalSince(looked) > 10 {
+            isBehind = (try? repo.isBehind()) ?? false
+            // When it fails, another cleanup can have come in between.
+            do { _ = try repo.followTheShare() } catch { isUnsure = true }
+            (seen, looked) = (files, Date())
+        }
+        // Also when somebody else on this Mac looked.
+        let head = try repo.catalog.head()
+        if head != known {
+            (known, reader) = (head, repo.reader)
+            return true
+        }
+        if isBehind { throw Repository.BehindTheShare() }
+        return isUnsure
+    }
+}

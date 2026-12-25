@@ -37,6 +37,12 @@ public struct ChooseComputer: Error, CustomStringConvertible, LocalizedError {
     public var errorDescription: String? { description }
 }
 
+/// This Mac isn't one of the computers in the backup, so nothing in there is its own.
+public struct NoPlace: Error, CustomStringConvertible, LocalizedError {
+    public var description: String
+    public var errorDescription: String? { description }
+}
+
 /// What was chosen, until the first backup makes it so.
 enum Claim: Equatable {
     case new
@@ -59,6 +65,20 @@ extension Home {
         }
     }
 
+    private func placePath(_ name: String) -> String { folder(name) + "/place" }
+
+    /// Which computer this Mac was at its last backup. Somebody else can be that one now.
+    func lastPlace(_ name: String) -> Int64? {
+        if let data = FileManager.default.contents(atPath: placePath(name)) { return Int64(String(decoding: data, as: UTF8.self)) }
+        return activities(name).last { $0.run != nil }?.run?.computer  // from before this was written down
+    }
+
+    func setLastPlace(_ id: Int64?, _ name: String) {
+        guard let id else { unlink(placePath(name)); return }
+        let data = Data(String(id).utf8)
+        if FileManager.default.contents(atPath: placePath(name)) != data { try? Disk.writeAtomically(data, to: placePath(name)) }
+    }
+
     /// What others see this Mac as.
     var computerName: String {
         isStandard ? Host.current().localizedName ?? ProcessInfo.processInfo.hostName : (path as NSString).lastPathComponent
@@ -67,23 +87,42 @@ extension Home {
 
 extension Repository {
     /// All computers in this backup. Empty when that was never written down, so there is one.
-    public func computers() throws -> [Computer] { try catalog.computers() }
+    public func computers() throws -> [Computer] {
+        let all = try catalog.computers()
+        // Not written down, and it isn't this Mac.
+        guard all.isEmpty, home.claim(config.name) == .new, try catalog.head().sequence > 0 else { return all }
+        var first = Computer.first
+        first.name = config.name
+        return [first]
+    }
 
     /// The computers in this backup besides this Mac.
     public func others() throws -> [Computer] {
         let mine = try currentPlace()?.id
-        return try catalog.computers().filter { $0.id != mine }
+        return try computers().filter { $0.id != mine }
     }
 
     /// This Mac's place, as far as that is decided. Nil when it has none yet, or lost it.
     public func currentPlace() throws -> Computer? {
         let all = try catalog.computers(), claim = home.claim(config.name), machine = try home.machineID()
-        if case .place(let id) = claim, let c = all.first(where: { $0.id == id }) { return c }
+        // If that one is gone, this Mac has its folders, which don't belong in any other place.
+        if case .place(let id) = claim { return all.first { $0.id == id } }
         if let c = all.first(where: { $0.machine == machine }) { return c }
         if claim == .new { return nil }
         if all.isEmpty { return Computer(id: 1, machine: machine, name: home.computerName, root: 0, config: config) }
-        // Added by another computer, which couldn't know who we are.
-        return all.first { $0.machine.isEmpty }
+        // Added by another computer, which couldn't know who we are. Not for a Mac that was another one.
+        guard let first = all.first(where: { $0.machine.isEmpty }), home.lastPlace(config.name) ?? first.id == first.id else { return nil }
+        return first
+    }
+
+    /// Why this Mac has no files of its own in the backup. Nil when it can have them.
+    public func noPlace() throws -> NoPlace? {
+        guard try currentPlace() == nil else { return nil }
+        return switch home.claim(config.name) {
+        case .new: NoPlace(description: "This Mac has no backup in “\(config.name)” yet")
+        case .place: NoPlace(description: "The computer that this Mac was going to replace isn't in “\(config.name)” any more")
+        case nil: NoPlace(description: "Another Mac took over this Mac's place in “\(config.name)”")
+        }
     }
 
     /// The folders that whoever is shown backs up.
@@ -103,10 +142,11 @@ extension Repository {
             .map { Disk.join(folder, $0) }
     }
 
-    /// Whose files are shown.
+    /// Whose files are shown. Nil when that is this Mac, and it has none.
     func shown() throws -> Computer? {
-        if let viewing, let c = try catalog.computers().first(where: { $0.id == viewing }) { return c }
-        return try currentPlace()
+        guard let viewing else { return try currentPlace() }
+        guard let c = try computers().first(where: { $0.id == viewing }) else { throw BackupError("That computer isn't in “\(config.name)” any more") }
+        return c
     }
 
     /// Writes down which computer this is and what its settings are now, if that changed.
@@ -114,13 +154,15 @@ extension Repository {
         let machine = try home.machineID()
         var place: Computer
         if let known = try currentPlace() { place = known } else {
-            guard home.claim(config.name) == .new else {
-                let waiting = try bytesToMerge().map { "\(ByteCountFormatter.string(fromByteCount: $0, countStyle: .file)) of new versions is only on this Mac: restore what you need of it before you remove the backup from the list. " }
-                throw BackupError("Another Mac took over this Mac's place in the backup. \(waiting ?? "")To add this Mac again, remove the backup from the list, and then choose File > Use Existing Backup")
+            if home.claim(config.name) != .new, let why = try noPlace() {
+                let waiting = try bytesToMerge().map { "\(ByteCountFormatter.string(fromByteCount: $0, countStyle: .file)) of new versions is only on this Mac: restore what you need of it before you remove the backup. " }
+                throw BackupError("\(why). \(waiting ?? "")To add this Mac again, remove “\(config.name)” from this Mac, without deleting the backup itself, and then add it again as an existing backup")
             }
             // The first computer may never have been written down.
             if try catalog.computers().isEmpty { try catalog.put(Computer(id: 1, machine: "", name: try firstName(), root: 0, config: try firstConfig())) }
-            let id = try catalog.computers().map(\.id).max()! + 1
+            // Never a number that somebody had before: a Mac that was going to replace that one would
+            // take this place. Every computer joins with a commit, so none had a higher one than that.
+            let id = try max(catalog.computers().map(\.id).max()!, catalog.head().sequence) + 1
             place = Computer(id: id, machine: machine, name: "", root: try catalog.addNode(parent: Catalog.aboveRoots, name: "computer \(id)"), config: config)
             // Before the first list with two computers, so that no older program can miss it.
             if info.format < 2 {
@@ -137,7 +179,8 @@ extension Repository {
         let known = try catalog.computers().first { $0.id == place.id }
         place.machine = machine
         place.name = home.computerName
-        if others.contains(where: { $0.name == place.name }) { place.name += " (\(place.id))" }
+        let names = others.map(\.name)
+        if names.contains(place.name) { place.name = (2...).lazy.map { "\(place.name) (\($0))" }.first { !names.contains($0) }! }
         place.config = config
         if place != known { try catalog.put(place) }
         return place
@@ -190,6 +233,7 @@ extension Repository {
     /// Returns what is left in the folder if the others turn out to be gone, like `deleteEverything`.
     @discardableResult
     public func leave(log: (String) -> Void = { _ in }) throws -> [String] {
+        if let why = try noPlace() { throw BackupError("\(why), so there is nothing of it to delete. Only remove the backup from this Mac") }
         guard let place = try currentPlace(), try !others().isEmpty else { throw BackupError("No other computer uses this backup") }
         if try catalog.computers().contains(where: { $0.id == place.id }) { _ = try cleanup(removing: place, log: log) }
         // That also caught up with the share. The others may have left before us.

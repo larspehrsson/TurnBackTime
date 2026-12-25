@@ -76,7 +76,8 @@ in to the drive that it is on. Then choose "Add this Mac", and its folders. "Rep
 of an old one, with its folders and versions; the old one can't back up there any more.
 
 - Each computer has its own folders, exclusions, schedule and cleanup rules, and its own files in the Recovery tab. The
-  menu "Computer" there shows the files of the others. Those can only be recovered to a folder that you choose.
+  menu "Computer" there shows the files of the others, with their newest backups when the drive is connected. Those can
+  only be recovered to a folder that you choose.
 - A cleanup on one computer is for all of them, each by its own rules. So one with a schedule for it is enough.
 - **All computers use the same password, and anyone who has it can read the files of all of them.** Their file names are also in
   the catalog on each Mac. For people who shouldn't see each other's files, make separate backups.
@@ -137,7 +138,8 @@ Finder as somebody else, TurnBackTime works as that user too, until you eject th
 
 Restoring an older state: `restore <file> --version 123`, or `restore <folder> --at "2026-12-23 14:30"`.
 Existing files are left alone unless you add `--overwrite`. `list`, `versions` and `restore` show the files of another
-computer in the same backup with `--computer <name>`.
+computer in the same backup with `--computer <name>`. They look on the drive for its newest backups first. When that isn't
+possible, they say how old what this Mac knows is.
 
 ## Settings
 

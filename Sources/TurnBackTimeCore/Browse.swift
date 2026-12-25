@@ -30,7 +30,7 @@ extension Repository {
         var candidates = [path]
         let parent = (path as NSString).deletingLastPathComponent
         if let real = Disk.resolve(parent) { candidates.append(Disk.join(real, (path as NSString).lastPathComponent)) }
-        let root = try shown()?.root ?? 0
+        guard let root = try shown()?.root else { throw try noPlace() ?? BackupError("\(path) isn't in this backup") }
         for c in candidates { if let node = try catalog.node(at: c, root: root) { return (node, c) } }
         throw BackupError("\(path) isn't in this backup")
     }
@@ -147,7 +147,7 @@ extension Repository {
     /// What is in a folder. Nil is the top.
     public func children(of node: Int64?, at moment: Moment) throws -> [BrowseItem] {
         let (join, values) = Self.join(moment)
-        let node = try node ?? shown()?.root ?? 0
+        guard let node = try node ?? shown()?.root else { return [] }
         return try catalog.db.query("\(Self.browseColumns)\(join) AND n.parent=?\(values.count + 1)", values + [.int(node)]) { Self.item($0, moment) }
     }
 
@@ -194,7 +194,8 @@ extension Repository {
         let pattern = text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "%", with: "\\%").replacingOccurrences(of: "_", with: "\\_")
         // Folders above the sources have no version that says whose they are. With several
         // computers they are left out here.
-        let id = try shown()?.id ?? 0, alone = try catalog.computers().count < 2
+        guard let id = try shown()?.id else { return [] }
+        let alone = try catalog.computers().count < 2
         return try catalog.db.query("""
             \(Self.browseColumns)\(join) AND n.name LIKE ?\(values.count + 1) ESCAPE '\\' AND n.parent<>\(Catalog.aboveRoots)
             AND (\(alone ? "1" : "0") OR (SELECT computer FROM runs WHERE id=v.created_run)=?\(values.count + 2)) ORDER BY n.name LIMIT \(limit)

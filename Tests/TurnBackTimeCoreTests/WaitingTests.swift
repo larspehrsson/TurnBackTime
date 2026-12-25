@@ -109,6 +109,35 @@ final class WaitingTests: XCTestCase {
         try s.assertRestores()
     }
 
+    /// The drive has the same attributes already, of something else.
+    func testAttributesWithoutTheDrive() throws {
+        let s = try Sandbox()
+        func add(_ name: String) throws {
+            try s.write(name + "/file", name)
+            XCTAssertEqual(symlink("file", s.source + "/\(name)/link"), 0)
+            _ = try Sandbox.shell("/bin/chmod", "+a", "everyone deny delete", s.source + "/" + name)
+            XCTAssertEqual(setxattr(s.source + "/\(name)/link", "test", "link", 4, 0, XATTR_NOFOLLOW), 0)
+        }
+        try add("one")
+        _ = try s.create()
+        try s.backup()
+        s.unplug()
+        try add("two")
+        XCTAssertTrue(try s.backup().offline)
+        func restoresTwo(_ message: String) throws {
+            let (path, r) = try s.restore("two")
+            XCTAssertEqual(r.failures + r.notes, [], message)
+            XCTAssertEqual(try Sandbox.snapshot(path), try Sandbox.snapshot(s.source + "/two"), message)
+        }
+        try restoresTwo("without the drive")
+        s.plugIn()
+        try s.backup()
+        try restoresTwo("with the drive")
+        XCTAssertFalse(try Disk.exists(s.open().waitingFolder))
+        try s.assertRestores()
+        XCTAssertEqual(try s.open().verify().problems, [])
+    }
+
     /// Just after the network is gone, macOS still knows the folders on the drive, but nothing can be read.
     func testDriveThatDoesNotAnswer() throws {
         let s = try Sandbox()
@@ -251,10 +280,20 @@ final class WaitingTests: XCTestCase {
         XCTAssertEqual(report.warnings, [])
         XCTAssertEqual(report.removedFiles, 0)
         XCTAssertEqual(s.home.activities("Test").last?.waitingFiles, 1)
+        XCTAssertTrue([["old"], ["huge"]].map { $0.map { s.source + "/" + $0 } }.contains(report.waitingPaths), "\(report.waitingPaths)")
+        XCTAssertEqual(s.home.activities("Test").last?.waitingPaths, report.waitingPaths)
         XCTAssertEqual(s.home.activities("Test").last?.offline, true)
+        // The log doesn't get a line for every one of them.
+        for i in 0..<Activity.mostPaths { try s.write("more/\(i)", "more") }
+        let full = try s.open()
+        full.roomForTests = 0
+        XCTAssertEqual(try Backup.run(full).waitingPaths.count, Activity.mostPaths + 1)
+        XCTAssertEqual(s.home.activities("Test").last?.waitingFiles, Activity.mostPaths + 1)
+        XCTAssertEqual(s.home.activities("Test").last?.waitingPaths?.count, Activity.mostPaths)
         s.plugIn()
         let after = try s.backup()
-        XCTAssertEqual(after.newFiles + after.changedFiles, 1)
+        XCTAssertEqual(after.newFiles + after.changedFiles, Activity.mostPaths + 1)
+        XCTAssertNil(s.home.activities("Test").last?.waitingPaths)
         try s.assertRestores()
 
         // The real calculation: never more than the limit, and never the last 10% of the disk.

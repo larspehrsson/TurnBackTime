@@ -140,7 +140,7 @@ struct Reminders {
     /// `known` are the warnings of earlier backups.
     mutating func done(_ warnings: [String], known: Set<String>) {
         var seen = known
-        let new = warnings.prefix(Activity.mostWarnings).filter { !$0.hasSuffix(Backup.readsAgain) && seen.insert($0).inserted }
+        let new = warnings.prefix(Activity.mostWarnings).filter { !$0.hasSuffix(Backup.readsAgain) && !$0.hasPrefix(Repository.notCopied) && seen.insert($0).inserted }
         guard let first = new.first else { return }
         say(.warnings, "“\(config.name)” was backed up, but not everything", first + (new.count > 1 ? "\nAnd \((new.count - 1).formatted()) more. See the Log." : ""))
     }

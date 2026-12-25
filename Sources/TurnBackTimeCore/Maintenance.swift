@@ -22,6 +22,8 @@ public struct CleanupReport {
     public var bytesBefore: Int64 = 0
     public var bytesAfter: Int64 = 0
     public var problems: [String] = []
+    /// What is good to know, but nothing is wrong with what is stored.
+    public var warnings: [String] = []
 }
 
 extension Repository {
@@ -34,22 +36,28 @@ extension Repository {
         try openShare()
         var report = VerifyReport(), damage = Damage()
         do { _ = try followTheShare() } catch { damage.lists = "Lists: \(error)" }
-        try synchronizeCheck()
-        let reader = self.reader
-        do { _ = try checkLists(reader) } catch { damage.lists = damage.lists ?? "Lists: \(error)" }
+        let reader = try FollowingReader(self)
+        try reader.reading { _ in try synchronizeCheck() }
+        do { _ = try reader.reading(checkLists) } catch let error as BehindTheShare { throw error } catch { damage.lists = damage.lists ?? "Lists: \(error)" }
         report.problems = damage.problems
 
         let ids = try catalog.db.query("SELECT id FROM objects ORDER BY file, offset") { $0.int(0) }
         for id in ids where percent >= 100 || Double.random(in: 0..<100) < percent {
             try autoreleasepool {
-                let o = try catalog.object(id)
+                var found: Catalog.Object?
                 do {
-                    let r = try reader.record(at: o.location, expecting: .object)
-                    guard r.header.hash == o.hash else { throw BackupError("Unexpected data in \(DataFile.name(o.location.file)) at \(o.location.offset)") }
-                } catch {
+                    try reader.reading { reader in
+                        found = try catalog.object(ifThere: id)
+                        guard let o = found else { return }
+                        let r = try reader.record(at: o.location, expecting: .object)
+                        guard r.header.hash == o.hash else { throw BackupError("Unexpected data in \(DataFile.name(o.location.file)) at \(o.location.offset)") }
+                    }
+                } catch let error as BackupError {
+                    guard let o = found else { throw error }
                     report.problems.append("\(error)")
                     damage.objects.append((o.hash, "\(error)"))
                 }
+                guard let o = found else { return }  // a cleanup on another computer removed it
                 report.checked += 1
                 report.bytes += o.stored
                 progress(report)
@@ -72,6 +80,7 @@ extension Repository {
     }
 
     private func synchronizeCheck() throws {
+        if try isBehind() { throw BehindTheShare() }
         let head = try catalog.base() ?? catalog.head()  // what waits here is checked here
         guard head.sequence > 0 else { throw BackupError("Nothing has been backed up yet") }
         guard let size = try dataFiles()[head.end.file], size >= head.end.offset else {
@@ -120,7 +129,7 @@ extension Repository {
         do {
             let report = try work()
             activity.cleanup = .init(versions: report.expiredVersions, freed: max(0, report.bytesBefore - report.bytesAfter))
-            activity.warnings = report.problems
+            activity.warnings = report.problems + report.warnings
             return report
         } catch {
             activity.warnings = warnings
@@ -192,7 +201,9 @@ extension Repository {
             do { try Disk.discard(Disk.join(directory, DataFile.name(number))) } catch { report.problems.append("\(error)") }
         }
         report.bytesAfter = try dataFiles().values.reduce(0, +)
-        try finishWriting(forceCatalogCopy: true)
+        let told = warnings.count
+        finishWriting(forceCatalogCopy: true)
+        report.warnings += warnings.dropFirst(told)
         return report
     }
 

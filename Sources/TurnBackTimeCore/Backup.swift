@@ -23,6 +23,7 @@ public struct BackupReport {
     /// Files that didn't fit on this Mac, and wait for the drive.
     public var waitingFiles = 0
     public var waitingFileBytes: Int64 = 0
+    public var waitingPaths: [String] = []
     /// What was kept on this Mac earlier, while it is copied to the drive.
     public var copied: Int64 = 0
     public var toCopy: Int64 = 0
@@ -136,7 +137,10 @@ public final class Backup {
             activity.finished = Date()
             if repo.isOffline { activity.offline = true }
             if backup.report.renamedFiles > 0 { activity.renamedFiles = backup.report.renamedFiles }
-            if backup.report.waitingFiles > 0 { activity.waitingFiles = backup.report.waitingFiles }
+            if backup.report.waitingFiles > 0 {
+                activity.waitingFiles = backup.report.waitingFiles
+                activity.waitingPaths = Array(backup.report.waitingPaths.prefix(Activity.mostPaths))
+            }
         }
         do {
             let report = try backup.perform(away: away, log: log)
@@ -164,7 +168,10 @@ public final class Backup {
         let backup = self
         Self.leaveCloudFilesAlone()
         if dryRun {
-            guard let place = try repo.currentPlace() else { throw BackupError("This Mac isn't in the backup yet. The first real backup adds it") }
+            guard let place = try repo.currentPlace() else {
+                if repo.home.claim(config.name) != .new, let why = try repo.noPlace() { throw why }
+                throw BackupError("This Mac isn't in the backup yet. The first real backup adds it")
+            }
             repo.me = place
             try backup.scanSources()
             return backup.report
@@ -201,7 +208,9 @@ public final class Backup {
             throw stop
         }
         try backup.commit(final: true)
-        try repo.finishWriting()
+        let told = repo.warnings.count
+        repo.finishWriting()
+        report.warnings += repo.warnings.dropFirst(told)
         if report.newFiles > 0 && report.removedFiles > 0, let renamed = try? repo.renames(in: run.id).count {
             report.renamedFiles = renamed
             report.newFiles -= renamed
@@ -527,6 +536,7 @@ public final class Backup {
             // The version we have stays the current one, so the first backup with the drive takes it.
             report.waitingFiles += 1
             report.waitingFileBytes += info.st_size
+            report.waitingPaths.append(path)
             return
         }
         let node = try existing?.node ?? newNode(parent, name)
@@ -542,11 +552,14 @@ public final class Backup {
                 return
             }
             guard let metadata = readMetadataOrWarn(path) else { return }
-            try save(path, node: node, previous: previous, kind: kind, info: info, link: target,
-                     metadata: metadata.data.map { try store([$0])[0] })
+            let id = try metadata.data.map { try store([$0])[0] }
+            if try save(path, node: node, previous: previous, kind: kind, info: info, link: target, metadata: id) {
+                try keepCopies(path, metadata: id, metadata.data)
+            }
         case .folder:
             if !same && !dryRun, let metadata = readMetadataOrWarn(path) {
-                try save(path, node: node, previous: previous, kind: kind, info: info, metadata: metadata.data.map { try store([$0])[0] })
+                let id = try metadata.data.map { try store([$0])[0] }
+                if try save(path, node: node, previous: previous, kind: kind, info: info, metadata: id) { try keepCopies(path, metadata: id, metadata.data) }
             }
             try scanFolder(path, node: node, relative: relative, device: device)
         }
@@ -605,19 +618,19 @@ public final class Backup {
     /// Makes a new version complete on this Mac, so that it can be restored without the drive:
     /// pieces that the share has already are kept here too. At most half of the limit is used
     /// for that, because files that aren't backed up at all matter more.
-    private func keepCopies(_ file: Pending, metadata: Int64?) throws {
+    private func keepCopies(_ path: String, chunks: [Int64] = [], metadata: Int64?, _ data: Data?) throws {
         guard let copies, let roomLeft else { return }
         let cipher = repo.cipher
         var missing: [(object: Catalog.Object, piece: Int?)] = []
-        for (i, id) in file.chunks.enumerated() { missing.append((try catalog.object(id), i)) }
+        for (i, id) in chunks.enumerated() { missing.append((try catalog.object(id), i)) }
         if let metadata { missing.append((try catalog.object(metadata), nil)) }
         missing.removeAll { reader.isWaiting($0.object.location) || copies.contains($0.object.hash) }
         let bytes = missing.reduce(0) { $0 + $1.object.raw }
         guard !missing.isEmpty, bytes <= roomLeft, copies.size + bytes <= Int64(config.offlineLimit) * 500_000_000 else { return }
-        let source = try? File(file.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        let source = chunks.isEmpty ? nil : try? File(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         for (object, piece) in missing where !copies.contains(object.hash) {
             try autoreleasepool {
-                let data = piece == nil ? file.metadata : try? source?.read(at: Int64(piece!) * Int64(Self.chunkSize), count: Int(object.raw))
+                let data = piece == nil ? data : try? source?.read(at: Int64(piece!) * Int64(Self.chunkSize), count: Int(object.raw))
                 guard let data, cipher.hash(data) == object.hash else { return }  // changed again since
                 let (header, payload) = try cipher.pack(.object, data, hash: object.hash)
                 try copies.add(header, payload)
@@ -761,7 +774,7 @@ public final class Backup {
         let metadata = try file.metadata.map { try store([$0])[0] }
         let isNew = try save(file.path, node: file.node, previous: file.previous, kind: .file, info: file.info, size: file.size,
                              metadata: metadata, chunks: file.chunks)
-        if isNew && !isMixed { try keepCopies(file, metadata: metadata) }
+        if isNew && !isMixed { try keepCopies(file.path, chunks: file.chunks, metadata: metadata, file.metadata) }
     }
 }
 

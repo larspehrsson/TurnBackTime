@@ -74,6 +74,8 @@ public final class Repository {
     var hardware = Home.hardware
     /// How often a repair looks whether it can begin.
     var repairWait: TimeInterval = 5
+    /// The same for `lookForNew`, which gives up after ten times.
+    var busyWait: TimeInterval = 0.5
 
     /// Whose files are shown and restored. Nil for this Mac.
     public var viewing: Int64?
@@ -285,6 +287,7 @@ public final class Repository {
     private static func forgetWhatItWas(_ home: Home, _ name: String) {
         unlink(encryptedMark(home, name))
         unlink(home.folder(name) + "/repository.json")
+        home.setLastPlace(nil, name)
     }
 
     /// Is there when the backup is encrypted. Someone replacing it by a plain one must not get our
@@ -329,6 +332,13 @@ public final class Repository {
         }
     }
 
+    /// The same, with its own connection to the catalog: it sees changes while this one still reads the state from before.
+    func twin() throws -> Repository {
+        let twin = try Repository(config, home: home)
+        (twin.directory, twin.info, twin.cipher, twin.isOffline) = (directory, info, cipher, isOffline)
+        return twin
+    }
+
     /// Whether the backup is encrypted, as far as this Mac knows. Works without the share.
     public var isEncrypted: Bool { cipher.isOn || Disk.exists(Self.encryptedMark(home, config.name)) }
 
@@ -371,7 +381,10 @@ public final class Repository {
         var files: [Int: Int64] = [:]
         for name in try Disk.list(folder) {
             guard let n = DataFile.number(name) else { continue }
-            files[n] = try Disk.status(Disk.join(folder, name)).st_size
+            do { files[n] = try Disk.status(Disk.join(folder, name)).st_size } catch let error as BackupError where error.code == ENOENT {
+                // Another computer that cleans up can have deleted it just now. If it is still listed, something is wrong.
+                if try Disk.list(folder).contains(name) { throw error }
+            }
         }
         return files
     }
@@ -572,6 +585,11 @@ public final class Repository {
         if there?.lock?.token == lockToken { return lookedAtLock() }
         if there == nil { _ = try Disk.status(directory) }
         throw LostLock()
+    }
+
+    private func isLockLost() -> Bool {
+        do { try confirmLock() } catch { return error is LostLock }
+        return false
     }
 
     /// Only one backup or cleanup may write at a time, from any computer. A lock that isn't kept
@@ -776,12 +794,19 @@ public final class Repository {
         lists.removeAll()
     }
 
-    /// Call after the last commit, while still holding the lock.
-    func finishWriting(forceCatalogCopy: Bool = false) throws {
+    /// Call after the last commit, while still holding the lock. Everything is on the share by then, also
+    /// what is in the copy of the catalog. So when that can't be written, it is only a warning.
+    func finishWriting(forceCatalogCopy: Bool = false) {
         stopWriting()
-        if !isOffline { try copyCatalogToShare(force: forceCatalogCopy) }
+        if !isOffline {
+            do { try copyCatalogToShare(force: forceCatalogCopy) } catch where !isLockLost() {
+                warnings.append(Self.notCopied + "\(error)")
+            } catch {}  // another computer went on, and looks after it
+        }
         unlock()
     }
+
+    static let notCopied = "The backup is complete, but the copy of the catalog on the drive couldn't be written: "
 
     private func addToList(_ entry: Entry) throws {
         listBuffer.append(try encoder.encode(entry))
@@ -831,6 +856,7 @@ public final class Repository {
         if failBeforeLocalCommit { throw BackupError("Simulated crash") }
         try catalog.setHead(.init(sequence: commit.sequence, commit: location, end: writer.position), hash: cipher.hash(content).hex)
         try catalog.db.script("COMMIT; BEGIN IMMEDIATE")
+        home.setLastPlace(me.id, config.name)
         home.setClaim(nil, config.name)
         return firstFile
     }
@@ -903,26 +929,64 @@ public final class Repository {
         }
     }
 
+    /// Before the files of another computer are shown: hears from the share what is new, also about computers
+    /// that joined since. When that isn't possible it says why, and what this Mac knows can be old.
+    /// Returns whether there was anything new.
+    @discardableResult
+    public func lookForNew(log: (String) -> Void = { _ in }) throws -> Bool {
+        guard try catalog.base() == nil else { throw BackupError("New versions wait on this Mac, and a backup has to copy them to the drive first") }
+        do { try openShare() } catch where isAway(error) { throw BackupError("The backup drive isn't connected") }
+        for _ in 0..<10 {
+            do { return try follow(log: log) } catch is BusyHere { Thread.sleep(forTimeInterval: busyWait) }
+        }
+        throw BackupError("“\(config.name)” is being used by another TurnBackTime process")
+    }
+
     /// Before reading without the lock: another computer can have cleaned up since our last backup, and
-    /// then much is in another place than this Mac's catalog says. This only reads the share, so others
-    /// can go on. Returns whether there was anything new.
-    ///
-    /// With `onlyIfNeeded`, that is when data files are gone that this Mac's catalog still refers to.
-    /// Looking for what is new can take long while another computer is writing.
-    func followTheShare(onlyIfNeeded: Bool = false) throws -> Bool {
-        // What waits here first has to be copied, and that is for the next backup.
-        guard !isOffline, try catalog.base() == nil, !isMoved else { return false }
+    /// then much is in another place than this Mac's catalog says. Returns whether there was anything new.
+    func followTheShare() throws -> Bool {
         let before = try catalog.head()
-        guard before.sequence > 0 else { return false }
-        let files = try dataFiles()
-        if onlyIfNeeded {
-            guard try catalog.db.query("SELECT DISTINCT file FROM objects", [], { Int($0.int(0)) }).contains(where: { files[$0] == nil }) else { return false }
-        } else if try isNewest(before, files) { return false }
-        // Somebody else on this Mac is writing, and has done this already.
-        do { try lockHere() } catch { return false }
-        defer { unlock() }
-        try synchronize { _ in }
+        for _ in 0..<600 {
+            do { return try follow { _ in } } catch is BusyHere {
+                // Somebody else on this Mac is writing. That begins with this, but it can take a while.
+                let head = try catalog.head()
+                guard try head.sequence > 0 && hasMoved(since: head) else { break }
+                Thread.sleep(forTimeInterval: busyWait)
+            }
+        }
         return try catalog.head() != before
+    }
+
+    /// This only reads the share, so other computers can go on.
+    private func follow(log: (String) -> Void) throws -> Bool {
+        // What waits here first has to be copied, and that is for the next backup.
+        guard !isOffline, try catalog.base() == nil else { return false }
+        let before = try catalog.head()
+        if try before.sequence > 0 && isNewest(before, dataFiles()) { return false }
+        try lockHere()
+        defer { unlock() }
+        try synchronize(log: log)
+        return try catalog.head() != before
+    }
+
+    /// Something waits on this Mac, and meanwhile another computer cleaned up or took over. Then what
+    /// was on the share can be in another place, and only a backup finds out where. A type of its
+    /// own, because nothing is damaged.
+    struct BehindTheShare: Error, CustomStringConvertible, LocalizedError {
+        var description: String { "Another computer reorganised the backup while new versions wait on this Mac. Make a backup first, which brings this Mac up to date" }
+        var errorDescription: String? { description }
+    }
+
+    func isBehind() throws -> Bool {
+        guard !isOffline, let base = try catalog.base() else { return false }
+        return try hasMoved(since: base)
+    }
+
+    /// Whether the share no longer has this commit, or a data file that was there by then.
+    func hasMoved(since head: Catalog.Head) throws -> Bool {
+        let files = try dataFiles()
+        return try !hasCommit(head, reader, files)
+            || catalog.db.query("SELECT DISTINCT file FROM objects WHERE file<=?", [.int(Int64(head.end.file))]) { Int($0.int(0)) }.contains { files[$0] == nil }
     }
 
     /// Whether the share has nothing after this commit, and still has it.
@@ -1026,7 +1090,7 @@ public final class Repository {
         try loadFromShare(salvaging: salvaging, log: log)
         guard isMoved else { return }
         try beginWriting(log: log)
-        try finishWriting()
+        finishWriting()
     }
 
     /// With `salvaging`, lists that are damaged are left out. Otherwise what this Mac knows stays as it is then.
@@ -1166,6 +1230,7 @@ public final class Repository {
 
     /// Puts a compressed copy of the catalog, and the settings, on the share.
     func copyCatalogToShare(force: Bool) throws {
+        try confirmLock()
         let settings = try JSON.encoder(pretty: true).encode(config)
         let settingsPath = Disk.join(directory, Self.settingsName)
         let there = FileManager.default.contents(atPath: settingsPath).flatMap { try? cipher.openSettings($0) }
@@ -1181,12 +1246,20 @@ public final class Repository {
         defer { unlink(temp); unlink(packed) }
         try catalog.db.run("VACUUM INTO ?", [.text(temp)])
         try Zstd.compressFile(from: temp, to: packed)
-        if cipher.isOn {
-            try cipher.encryptFile(from: packed, to: fresh, use: "catalog")
-        } else {
-            let output = try File(fresh, O_WRONLY | O_CREAT | O_TRUNC), input = try File(packed, O_RDONLY)
-            while case let block = try input.readUpTo(8 << 20), !block.isEmpty { try output.write(block) }
-            try output.sync()
+        try confirmLock()
+        do {
+            if cipher.isOn {
+                try cipher.encryptFile(from: packed, to: fresh, use: "catalog")
+            } else {
+                let output = try File(fresh, O_WRONLY | O_CREAT | O_TRUNC), input = try File(packed, O_RDONLY)
+                while case let block = try input.readUpTo(8 << 20), !block.isEmpty { try output.write(block) }
+                try output.sync()
+            }
+            try confirmLock()
+        } catch {
+            // Half of it would only take space. When another computer went on, it can be that one's.
+            if !isLockLost() { unlink(fresh) }
+            throw error
         }
         // Emptied first, so recycle bins don't collect a copy every day. If we stop right here,
         // the catalog can still be rebuilt from the lists.

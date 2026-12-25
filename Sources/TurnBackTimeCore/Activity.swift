@@ -13,6 +13,8 @@ public struct Activity: Codable {
     public var offline: Bool?
     /// Files that didn't fit on this Mac and wait for the drive.
     public var waitingFiles: Int?
+    /// The first of them.
+    public var waitingPaths: [String]?
     /// Files that only got another name or place. `run` counts each as a new and a deleted one.
     public var renamedFiles: Int?
     /// Only there when it was a cleanup.
@@ -37,6 +39,7 @@ public struct Activity: Codable {
 
     /// More than this aren't written down.
     static let mostWarnings = 200
+    static let mostPaths = 50
 
     public init(started: Date, finished: Date, run: RunInfo? = nil) {
         self.started = started

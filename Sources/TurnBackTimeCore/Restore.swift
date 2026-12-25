@@ -9,19 +9,34 @@ public struct RestoreReport {
     public var failures: [String] = []
     /// The contents were restored, but not every detail about them.
     public var notes: [String] = []
+    /// Which backup it is from, when a time was given.
+    public var backup: Date?
 }
 
 public final class Restore {
     public enum Selection {
         case latest
         case version(Int64)
+        /// By the last backup before this.
         case at(Date)
         case run(Int64)
     }
 
+    /// The end of the second, minute or day that somebody typed: the times that are shown leave out
+    /// the rest of the second. Nil when it isn't a time.
+    public static func time(_ text: String) -> Date? {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        for (format, unit) in [("yyyy-MM-dd HH:mm:ss", Calendar.Component.second), ("yyyy-MM-dd HH:mm", .minute), ("yyyy-MM-dd", .day)] {
+            f.dateFormat = format
+            if let d = f.date(from: text) { return Calendar.current.date(byAdding: unit, value: 1, to: d) }
+        }
+        return nil
+    }
+
     private let repo: Repository
     private var catalog: Catalog { repo.catalog }
-    private lazy var reader = repo.reader
+    private var reader: FollowingReader?
     private let overwrite: Bool
     private let progress: (RestoreReport) -> Void
     private var report = RestoreReport()
@@ -40,6 +55,9 @@ public final class Restore {
                            overwrite: Bool = false, progress: @escaping (RestoreReport) -> Void = { _ in }) throws -> RestoreReport {
         let r = Restore(repo, overwrite: overwrite, progress: progress), reading = repo.keepFromCleanup()
         defer { withExtendedLifetime(reading) {} }
+        // Everything comes from this one state of the catalog, also when that changes meanwhile.
+        try repo.catalog.db.script("BEGIN")
+        defer { try? repo.catalog.db.script("COMMIT") }
         let (node, path) = try repo.find(path)
         let name = (path as NSString).lastPathComponent
         guard name == "/" || Catalog.isName(name) else { throw BackupError("“\(name)” can't be the name of a file") }
@@ -52,9 +70,10 @@ public final class Restore {
             else { throw BackupError("\(path) has no version \(id)") }
             version = v
         case .at(let date):
-            guard let last = try r.catalog.runs(where: "finished<=? AND computer=?", [.text(String(date.timeIntervalSince1970)), .int(repo.shown()?.id ?? 0)]).last
+            guard let last = try r.catalog.runs(where: "finished<? AND computer=?", [.text(String(date.timeIntervalSince1970)), .int(repo.shown()?.id ?? 0)]).last
             else { throw BackupError("There is no backup from before \(date.formatted())") }
             r.run = last.id
+            r.report.backup = last.finished
             version = try r.visible(node)
             if version == nil, try r.hasVersions(node) { throw BackupError("\(path) didn't exist in the backup of \(last.finished.formatted())") }
         case .run(let id):
@@ -69,11 +88,7 @@ public final class Restore {
         let local = repo.reader
         let isFile = version != nil && version!.kind != .folder
         try repo.openForReading(onlyWaiting: isFile && repo.isOnThisMac(version!, local, withMetadata: true))
-        // Not being able to is no reason to stop: most of it can be where it was. Otherwise this looks
-        // again for what to restore, because the catalog isn't the same any more.
-        if (try? repo.followTheShare(onlyIfNeeded: true)) == true {
-            return try run(repo, path: path, selection: selection, to: folder, overwrite: overwrite, progress: progress)
-        }
+        r.reader = try FollowingReader(repo.twin())
         // Don't leave folders behind when there is nothing to put in them.
         if repo.isOffline, try !r.isAnythingHere(node, version, local) {
             let others = isFile ? try repo.versions(of: path).filter(\.isOnThisMac).count : 0
@@ -177,6 +192,21 @@ public final class Restore {
         } catch let error as BackupError {
             unlink(temp)
             try fail(target, error.message, error.code)
+        } catch let error as Repository.BehindTheShare {
+            unlink(temp)
+            try fail(target, "\(error)", nil)
+        }
+    }
+
+    /// The state that is being restored says what it has to be. Where that is, the catalog as it is now
+    /// says, because a cleanup on another computer can move it meanwhile.
+    private func contents(of id: Int64) throws -> Data {
+        let o = try catalog.object(id), now = reader!.repo.catalog
+        do {
+            return try reader!.reading { try $0.contents(of: now.objectID(hash: o.hash).map(now.object) ?? o) }
+        } catch let error as BackupError {
+            guard try now.head().sequence > 0, try now.objectID(hash: o.hash) == nil else { throw error }
+            throw BackupError("This version isn't in the backup any more, because of a cleanup on another computer")
         }
     }
 
@@ -184,7 +214,7 @@ public final class Restore {
         let file = try File(path, O_WRONLY | O_CREAT | O_EXCL)
         var size: Int64 = 0
         for id in v.chunks {
-            let content = try reader.contents(of: catalog.object(id))
+            let content = try contents(of: id)
             size += Int64(content.count)
             if content.count > 65536 && content.isAllZero {
                 // Leave a hole, so disk images with empty space stay small.
@@ -203,7 +233,7 @@ public final class Restore {
         var metadata: ExtendedMetadata?
         if let id = v.metadata {
             do {
-                let data = try reader.contents(of: catalog.object(id))
+                let data = try contents(of: id)
                 metadata = try JSON.decoder().decode(ExtendedMetadata.self, from: data)
                 report.notes += metadata!.applyAttributes(to: path).map { "\(path): \($0)" }
             } catch {
