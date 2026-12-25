@@ -170,16 +170,23 @@ struct Run: ParsableCommand {
     func run() throws {
         let repo = try backup.open()
         let line = ProgressLine()
-        let start = Date()
-        let r = try unlocking(repo) {
+        let began = Date()
+        func start() throws -> BackupReport {
             try Backup.run(repo, dryRun: dryRun, log: note, progress: { p in
                 line.show("\(count(p.filesSeen, "file")) checked, \(steadySize(p.bytesRead)) read, \(steadySize(p.bytesStored)) stored")
             })
         }
+        let r = try unlocking(repo) {
+            // The app can be finding out what other computers did, which is over soon. A backup or cleanup isn't.
+            for _ in 0..<20 where !dryRun {
+                do { return try start() } catch is Repository.BusyHere where Home().running(repo.config.name) == nil { sleep(1) }
+            }
+            return try start()
+        }
         line.clear()
         print("\(dryRun ? "Would back up" : "Backed up") \(r.newFiles.formatted()) new and \(count(r.changedFiles, "changed file")). \(r.unchangedFiles.formatted()) unchanged, \(r.removedFiles.formatted()) deleted\(r.renamedFiles > 0 ? ", \(r.renamedFiles.formatted()) renamed" : "").")
         if dryRun { print("Up to \(size(r.bytesRead)) to read.") } else {
-            print("Read \(size(r.bytesRead)), stored \(size(r.bytesStored)), in \(String(format: "%.1f", Date().timeIntervalSince(start))) seconds.")
+            print("Read \(size(r.bytesRead)), stored \(size(r.bytesStored)), in \(String(format: "%.1f", Date().timeIntervalSince(began))) seconds.")
         }
         if r.offline { print("The drive isn't there. What is new is kept on this Mac, and copied by the first backup with the drive.") }
         if r.waitingFiles > 0 { print("\(count(r.waitingFiles, "file")) (\(size(r.waitingFileBytes))) didn't fit on this Mac and will be backed up when the drive is back.") }
@@ -497,7 +504,13 @@ struct Delete: ParsableCommand {
             return
         }
         // Others can have joined since this Mac last looked, or one can have taken its place.
-        if waiting == 0 { _ = try unlocking(repo) { try repo.lookForNew(log: note) } }
+        if waiting == 0 {
+            do { _ = try unlocking(repo) { try repo.lookForNew(log: note) } } catch {
+                // After an interruption this may not be possible any more, and then it is still clear what to delete.
+                guard allComputers else { throw error }
+                note("\(error)")
+            }
+        }
         if !allComputers, let why = try repo.noPlace() {
             throw BackupError("\(why), so there is nothing of it to delete. To only make this Mac forget the backup: turnback delete \"\(name)\" --keep-data")
         }

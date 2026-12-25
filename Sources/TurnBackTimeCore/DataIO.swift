@@ -238,17 +238,17 @@ final class FollowingReader {
     func reading<T>(_ body: (DataReader) throws -> T) throws -> T {
         for _ in 0..<2 {
             do { return try body(reader) } catch let error as BackupError where [nil, ENOENT, ESTALE].contains(error.code) {
-                guard try hasMoved() else { throw error }
+                guard try hasMoved(isMissing: error.code != nil) else { throw error }
             }
         }
         return try body(reader)
     }
 
-    private func hasMoved() throws -> Bool {
+    private func hasMoved(isMissing: Bool) throws -> Bool {
         var isUnsure = false
         let files = ((try? Disk.list(repo.directory)) ?? []).filter { DataFile.number($0) != nil }
         if !repo.isOffline, files != seen || Date().timeIntervalSince(looked) > 10 {
-            isBehind = (try? repo.isBehind()) ?? false
+            isBehind = (try? repo.isBehind(isMissing: isMissing)) ?? false
             // When it fails, another cleanup can have come in between.
             do { _ = try repo.followTheShare() } catch { isUnsure = true }
             (seen, looked) = (files, Date())

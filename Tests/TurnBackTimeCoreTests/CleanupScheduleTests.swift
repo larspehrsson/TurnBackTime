@@ -252,6 +252,20 @@ final class CleanupScheduleTests: XCTestCase {
         XCTAssertEqual(solved.count, 1, "there is nothing left to take back")
     }
 
+    /// While the clock was ahead, cleanups failed. Those don't count when it is right again.
+    func testFailedWhileTheClockWasAhead() throws {
+        let s = try sandbox { $0.retries = 3 }
+        try versions(s)
+        for i in 0..<4 {
+            var a = Activity(started: Date() + 40 * 86400 + Double(i) * 600, finished: Date() + 40 * 86400 + Double(i) * 600)
+            (a.cleanup, a.error) = (.init(), "Nothing was deleted. Check the clocks of both")
+            s.home.add(a, to: "Test")
+        }
+        try Data("{}".utf8).write(to: URL(fileURLWithPath: s.destination + "/repository.json"))
+        let said = [0, 0.09, 0.18, 0.27, 0.36, 0.45].map { run(s, hours: $0).count }
+        XCTAssertEqual(said, [0, 0, 0, 1, 0, 0], "only after all the retries")
+    }
+
     /// Damage that a cleanup finds is news once, and not every week.
     func testTellsAboutDamageOnce() throws {
         let s = try sandbox()

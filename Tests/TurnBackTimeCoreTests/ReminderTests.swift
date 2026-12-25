@@ -156,14 +156,15 @@ final class ReminderTests: XCTestCase {
         XCTAssertEqual(look(s.home), [])
         XCTAssertEqual(solved.filter { $0.contains("room") }, ["Test/room"])
 
-        // The limit in the settings, and a file that is larger. The next time that the drive is away.
+        // The limit in the settings, and a file that is larger. A week later, when the drive is away again.
         s.unplug()
         let big = open(s.source + "/big", O_WRONLY)
         XCTAssertEqual(ftruncate(big, 1_100_000_000), 0)
         close(big)
         s.config.offlineLimit = 1
         try s.home.save(s.config)
-        XCTAssertEqual(look(s.home, 0.1).map(\.message), ["1 file isn't backed up until the drive is back, because only 1 GB may wait on this Mac."])
+        XCTAssertEqual(look(s.home, 0.1), [])
+        XCTAssertEqual(look(s.home, 7.2).map(\.message), ["1 file isn't backed up until the drive is back, because only 1 GB may wait on this Mac."])
         // On the drive again, while the clock was ahead. The files from before that don't count any more.
         var log = s.home.activities("Test"), reminders = Reminders(s.home, s.config, now: Date())
         log.append(Activity(started: Date() + 43200, finished: Date() + 43200))
@@ -174,6 +175,28 @@ final class ReminderTests: XCTestCase {
         var old = try XCTUnwrap(s.home.activities("Test").last)
         old.diskFull = nil
         XCTAssertEqual(old.whyNoRoom(s.config), "there isn't enough room on this Mac")
+    }
+
+    /// A laptop that goes to work every day, with a disk that is nearly full.
+    func testNoRoomEveryDay() throws {
+        let s = try Sandbox()
+        try s.write("a", "a")
+        try hourly(s)
+        _ = try s.create()
+        XCTAssertEqual(look(s.home), [])
+        let disk = Repository.diskForTests
+        defer { Repository.diskForTests = disk }
+        Repository.diskForTests = (20_000_000_000, 250_000_000_000)
+        var said: [Double] = []
+        for day in 1...14 {
+            s.unplug()
+            try s.write("a", random(100_000))
+            for hour in stride(from: 0.0, to: 9, by: 1) where !look(s.home, Double(day) + hour / 24).filter({ $0.kind == .room }).isEmpty { said.append(Double(day) + hour / 24) }
+            s.plugIn()
+            XCTAssertEqual(look(s.home, Double(day) + 0.5), [])
+        }
+        XCTAssertEqual(said, [1, 8])
+        XCTAssertNil(s.home.activities("Test").last?.offline)
     }
 
     /// A failure is news once a day, however often it is tried.

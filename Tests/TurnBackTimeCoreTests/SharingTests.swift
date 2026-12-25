@@ -105,6 +105,58 @@ final class SharingTests: XCTestCase {
         }
     }
 
+    /// macOS remembers for some seconds how large a file on a network drive is. A backup of another computer that ended
+    /// just now must not look like nothing new, because then it would be overwritten.
+    func testOldSizeOfADataFile() throws {
+        let s = try Sandbox(), a = try Machine("a", s), b = try Machine("b", s)
+        defer { Disk.rememberedForTests = [:] }
+        try a.write("x", "1")
+        try a.create()
+        try a.backup()
+        try b.join()
+        try b.write("y", "1")
+        try b.backup()
+        try a.backup()
+        for round in 2..<5 {
+            for name in try s.dataFiles() { Disk.rememberedForTests[a.destination + "/" + name] = try Disk.status(a.destination + "/" + name) }
+            try b.write("y", "\(round)")
+            try b.backup()
+            try a.write("x", "\(round)")
+            try a.backup()
+            Disk.rememberedForTests = [:]
+            try a.assertRestores(from: b)
+            for m in [b, a] { try m.backup(); try m.assertRestores(); XCTAssertEqual(try m.versions().values.map(\.count), [round]) }
+        }
+    }
+
+    /// What a cleanup deletes can still be open on another computer, that sleeps or restores. That is no problem, and
+    /// nothing of it stays for good. The same for what a computer that crashed left.
+    func testCleanupWhileADataFileIsOpen() throws {
+        let s = try Sandbox(), a = try Machine("a", s)
+        defer { Disk.openElsewhereForTests = nil }
+        try a.write("x", random(300_000))
+        try a.create()
+        var config = try a.home.load("Test")
+        config.keepVersions = 1
+        try a.home.save(config)
+        func cleanup() throws -> CleanupReport { try a.open().cleanup(minimumWaste: 0, now: Date() + 31 * 86400) }
+        try a.backup()
+        try a.write("x", random(300_000))
+        try a.backup()
+        let first = a.destination + "/" + DataFile.name(1)
+        Disk.openElsewhereForTests = try Disk.status(first).st_ino
+        XCTAssertEqual(try cleanup().problems, [])
+        XCTAssertFalse(Disk.exists(first))
+        XCTAssertEqual(try Disk.status(first + ".tmp").st_size, 0)
+        Disk.openElsewhereForTests = nil
+        try Data([10]).write(to: URL(fileURLWithPath: a.destination + "/lock.probe-" + UUID().uuidString))
+        try a.write("x", random(300_000))
+        try a.backup()
+        XCTAssertEqual(try cleanup().problems, [])
+        XCTAssertEqual(try Disk.list(a.destination).filter { $0.hasSuffix(".tmp") || $0.hasPrefix("lock") }, [])
+        try a.assertRestores()
+    }
+
     /// While a backup of this Mac is at work, that has the catalog.
     func testReadingDuringABackup() throws {
         let s = try Sandbox(), a = try Machine("a", s), b = try Machine("b", s)
@@ -535,7 +587,7 @@ final class SharingTests: XCTestCase {
             if isShared {
                 try b.join()
                 try b.backup()
-                XCTAssertThrowsError(try a.open().deleteEverything()) { XCTAssertTrue("\($0)".contains("files of b"), "\($0)") }
+                XCTAssertThrowsError(try a.open().deleteEverything()) { XCTAssertTrue("\($0)".contains("files of b, which this Mac didn't know yet") && "\($0)".contains("Make a backup with the drive connected first"), "\($0)") }
                 XCTAssertEqual(try a.backup().unchangedFiles, 1, "nothing is lost")
                 XCTAssertEqual(try a.versions().values.map(\.count), [2])
                 try a.open().leave()

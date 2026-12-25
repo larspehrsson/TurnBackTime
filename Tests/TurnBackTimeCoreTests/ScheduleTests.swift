@@ -378,10 +378,11 @@ final class ScheduleTests: XCTestCase {
         XCTAssertNil(try XCTUnwrap(s.home.activities("Test").last).cause)
         var repo = try s.open()
         XCTAssertFalse(repo.wentAway(BackupError("", code: EIO)))
+        XCTAssertFalse(repo.wentAway(BackupError("", code: ENXIO)), "what macOS says when a network drive is full")
         XCTAssertTrue(repo.wentAway(BackupError("", code: ETIMEDOUT)))
         s.unplug()
         repo = try s.open()
-        for error in [BackupError("", code: EIO), BackupError("", code: ENOENT)] { XCTAssertTrue(repo.wentAway(error)) }
+        for error in [BackupError("", code: EIO), BackupError("", code: ENXIO), BackupError("", code: ENOENT)] { XCTAssertTrue(repo.wentAway(error)) }
     }
 
     func testDriveAwayAfterTheFirstBackup() throws {

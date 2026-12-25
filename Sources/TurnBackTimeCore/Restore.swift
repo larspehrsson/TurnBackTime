@@ -37,6 +37,8 @@ public final class Restore {
     private let repo: Repository
     private var catalog: Catalog { repo.catalog }
     private var reader: FollowingReader?
+    /// For what waited on this Mac when this began.
+    private var local: DataReader?
     private let overwrite: Bool
     private let progress: (RestoreReport) -> Void
     private var report = RestoreReport()
@@ -88,7 +90,7 @@ public final class Restore {
         let local = repo.reader
         let isFile = version != nil && version!.kind != .folder
         try repo.openForReading(onlyWaiting: isFile && repo.isOnThisMac(version!, local, withMetadata: true))
-        r.reader = try FollowingReader(repo.twin())
+        (r.reader, r.local) = (try FollowingReader(repo.twin()), repo.reader)
         // Don't leave folders behind when there is nothing to put in them.
         if repo.isOffline, try !r.isAnythingHere(node, version, local) {
             let others = isFile ? try repo.versions(of: path).filter(\.isOnThisMac).count : 0
@@ -202,6 +204,8 @@ public final class Restore {
     /// says, because a cleanup on another computer can move it meanwhile.
     private func contents(of id: Int64) throws -> Data {
         let o = try catalog.object(id), now = reader!.repo.catalog
+        // Another process may be adding this to the backup now. Until that is done, only the folder here has it.
+        if let local, local.isWaiting(o.location), let content = try? local.contents(of: o) { return content }
         do {
             return try reader!.reading { try $0.contents(of: now.objectID(hash: o.hash).map(now.object) ?? o) }
         } catch let error as BackupError {

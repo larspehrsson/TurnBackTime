@@ -149,7 +149,8 @@ public final class Backup {
             activity.run = backup.run
             fill()
             return report
-        } catch {
+        } catch let problem {
+            let error = repo.explainingFull(problem)
             activity.warnings = backup.report.warnings
             activity.error = "\(error)"
             activity.cancelled = error is Cancelled

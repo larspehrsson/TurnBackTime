@@ -260,7 +260,11 @@ enum Disk {
         if let dir = try? File(path, O_RDONLY) { try? dir.sync() }
     }
 
+    /// For tests: what a network drive still tells about files that aren't open, after another computer changed them.
+    static var rememberedForTests: [String: stat] = [:]
+
     static func status(_ path: String) throws -> stat {
+        if let old = rememberedForTests[path] { return old }
         var s = stat()
         guard lstat(path, &s) == 0 else { throw BackupError.posix("Can't read", path) }
         return s

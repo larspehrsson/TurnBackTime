@@ -42,7 +42,7 @@ You get a notification when something needs your attention, and otherwise hear n
 - There was no complete backup on the drive for 3 days, whatever the reason: the drive is away, it keeps failing, or nobody
   started it. This comes once a day until it is solved. With a weekly or monthly schedule, only after one was missed.
 - A scheduled backup failed, also after trying again.
-- The drive is away, and not everything fits on this Mac until it is back. This comes once.
+- The drive is away, and not everything fits on this Mac until it is back. This comes at most once a week.
 - A scheduled backup couldn't read something that you didn't hear about before. This comes at most once a day. In the Log,
   "Leave These Out…" leaves out what macOS doesn't let it read.
 - A scheduled cleanup failed, also after trying again, or found damage in the backup.

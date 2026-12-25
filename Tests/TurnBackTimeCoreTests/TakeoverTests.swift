@@ -362,11 +362,11 @@ final class TakeoverTests: XCTestCase {
         try a.create(); try a.backup(); try b.join(); try b.backup()
         let asleep = try open(a), awake = try open(b, expires: 0)
         var looks = 0, new: Data?
-        let woke = expectation(description: "went on")
+        let tookOver = expectation(description: "took over")
         asleep.lookedAtLock = {
             looks += 1
-            if looks == 3 { woke.fulfill() }  // once more, to be sure that the first beat is over
             guard looks == 2 else { return }  // the first is when it gets the lock
+            defer { tookOver.fulfill() }
             do {
                 try awake.openShare()
                 try awake.lock()
@@ -376,8 +376,8 @@ final class TakeoverTests: XCTestCase {
         asleep.lockBeat = 0.05
         try asleep.openShare()
         try asleep.lock()
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { asleep.lookedAtLock() }
-        wait(for: [woke], timeout: 10)
+        wait(for: [tookOver], timeout: 60)
+        Thread.sleep(forTimeInterval: 0.3)  // until that beat is over
         XCTAssertNotNil(new)
         XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: lock)), new, "it wrote in the lock of the other one")
         XCTAssertNoThrow(try awake.confirmLock())

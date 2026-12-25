@@ -161,8 +161,10 @@ extension Repository {
     /// Newest first. Backups made before this Mac was connected are included.
     public func activity(limit: Int = 200) throws -> [Activity] {
         var all = home.activities(config.name)
-        let logged = Set(all.compactMap { $0.run?.id })
-        all += try completeRuns().filter { !logged.contains($0.id) }
+        // Not by number: one made without the drive can have another one since.
+        func time(_ run: RunInfo) -> Double { (run.started.timeIntervalSince1970 * 100).rounded() }
+        let logged = Set(all.compactMap(\.run).map(time))
+        all += try completeRuns().filter { run in ![-1, 0, 1].contains { logged.contains(time(run) + $0) } }
             .map { Activity(started: $0.started, finished: $0.finished, run: $0) }
         return Array(all.sorted { $0.started > $1.started }.prefix(limit))
     }

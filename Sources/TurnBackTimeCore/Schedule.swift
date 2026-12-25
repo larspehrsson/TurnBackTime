@@ -219,7 +219,7 @@ public enum Scheduler {
         } catch {
             if error is Repository.Busy || error is Repository.BusyHere || error is Cancelled { return }
             let slot = schedule.latest(before: now()) ?? .distantPast
-            let count = home.cleanups(name).filter { $0.finished >= slot && $0.error != nil && $0.cause == nil }.count
+            let count = home.cleanups(name).filter { $0.finished >= slot && !$0.isAhead(of: now()) && $0.error != nil && $0.cause == nil }.count
             if count > schedule.retries { reminders.notCleanedUp("\(error)") }
         }
     }

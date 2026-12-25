@@ -113,6 +113,8 @@ struct Reminders {
         var unsaid: [String]?
         /// Whether the user heard that files don't fit on this Mac, since everything was last on the drive.
         var full: Bool?
+        /// When that was.
+        var room: Date?
         /// When the user last heard that the settings can't be read.
         var settings: Date?
     }
@@ -208,8 +210,9 @@ struct Reminders {
         if latest?.offline != true, memory.full != nil {
             memory.full = nil
             solved.append(Notice.id(.room, config.name))
-        } else if let latest, let left, memory.full == nil {
-            memory.full = true
+        } else if let latest, let left, memory.full == nil, passed(since: memory.room) >= 7 * Self.day {
+            // Not at every absence: a laptop can be away every day.
+            (memory.full, memory.room) = (true, now)
             say(.room, "“\(config.name)” doesn't fit on this Mac", "\(left == 1 ? "1 file isn't" : "\(left.formatted()) files aren't") backed up until the drive is back, because \(latest.whyNoRoom(config)).")
         }
         let last = home.lastOnTheDrive(config.name, log, now)

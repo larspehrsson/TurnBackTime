@@ -38,7 +38,10 @@ extension Repository {
         do { _ = try followTheShare() } catch { damage.lists = "Lists: \(error)" }
         let reader = try FollowingReader(self)
         try reader.reading { _ in try synchronizeCheck() }
-        do { _ = try reader.reading(checkLists) } catch let error as BehindTheShare { throw error } catch { damage.lists = damage.lists ?? "Lists: \(error)" }
+        do { _ = try reader.reading(checkLists) } catch let error as BehindTheShare { throw error } catch {
+            if wentAway(error) { throw error }
+            damage.lists = damage.lists ?? "Lists: \(error)"
+        }
         report.problems = damage.problems
 
         let ids = try catalog.db.query("SELECT id FROM objects ORDER BY file, offset") { $0.int(0) }
@@ -53,7 +56,8 @@ extension Repository {
                         guard r.header.hash == o.hash else { throw BackupError("Unexpected data in \(DataFile.name(o.location.file)) at \(o.location.offset)") }
                     }
                 } catch let error as BackupError {
-                    guard let o = found else { throw error }
+                    // Without the drive nothing can be read, which says nothing about what is on it.
+                    guard let o = found, !wentAway(error) else { throw error }
                     report.problems.append("\(error)")
                     damage.objects.append((o.hash, "\(error)"))
                 }
@@ -131,7 +135,8 @@ extension Repository {
             activity.cleanup = .init(versions: report.expiredVersions, freed: max(0, report.bytesBefore - report.bytesAfter))
             activity.warnings = report.problems + report.warnings
             return report
-        } catch {
+        } catch let problem {
+            let error = explainingFull(problem)
             activity.warnings = warnings
             activity.error = "\(error)"
             activity.cancelled = error is Cancelled
@@ -199,7 +204,13 @@ extension Repository {
         // Only now does nothing refer to the old files any more.
         let used = Set(try catalog.db.query("SELECT DISTINCT file FROM objects") { Int($0.int(0)) })
         for number in files.keys where number < firstNew && !used.contains(number) {
-            do { try Disk.discard(Disk.join(directory, DataFile.name(number))) } catch { report.problems.append("\(error)") }
+            let path = Disk.join(directory, DataFile.name(number))
+            do { try Disk.discard(path) } catch where !Disk.exists(path) && ((try? Disk.status(path + ".tmp"))?.st_size ?? 0) == 0 {
+                // Another computer still has it open, or was quicker. It takes no space, and a later cleanup can delete it.
+            } catch { report.problems.append("\(error)") }
+        }
+        for name in (try? Disk.list(directory)) ?? [] where name.hasSuffix(".tmp") && DataFile.number(String(name.dropLast(4))) != nil {
+            try? Disk.remove(Disk.join(directory, name))
         }
         report.bytesAfter = try dataFiles().values.reduce(0, +)
         let told = warnings.count

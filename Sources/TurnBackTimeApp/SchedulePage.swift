@@ -71,7 +71,7 @@ struct SchedulePage: View {
                 if config.remindDays > 0 { NumberField(title: "After", unit: "day", value: $config.remindDays, range: 1...365) }
                 if isShared { Toggle("When another computer has made none for a week", isOn: $config.watchOthers) }
             } header: { Text("Remind me") } footer: {
-                Text("You get a notification once a day until it is solved.").foregroundStyle(.secondary)
+                Text("You get a notification once a day until it is solved\(isShared ? ", and about another computer once a week" : "").").foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)

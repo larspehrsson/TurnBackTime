@@ -43,6 +43,39 @@ final class MergeTests: XCTestCase {
         try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_600_000_000)], ofItemAtPath: m.source + "/" + name)
     }
 
+    /// Two computers can start a backup at the same moment. That doesn't make it the same backup.
+    func testStartedAtTheSameMoment() throws {
+        let (s, a, b) = try pair(); defer { withExtendedLifetime(s) {} }
+        a.isAway = true
+        try a.write("f", "two"); try a.backup()
+        a.isAway = false
+        try b.write("f", "b again"); try b.backup()
+        let started = try lastRun(b).timeIntervalSince1970
+        try a.open().catalog.db.run("UPDATE runs SET started=? WHERE id=(SELECT max(id) FROM runs)", [.text(String(started))])
+        try a.write("f", "three"); try a.backup()
+        XCTAssertEqual(try texts(a), ["one", "two", "three*"])
+
+        let r = try a.open(), me = r.me.id
+        XCTAssertEqual(try r.catalog.runs().filter { $0.started.timeIntervalSince1970 == started }.count, 2)
+        XCTAssertEqual(try r.catalog.db.number("SELECT count(*) FROM versions v JOIN runs r ON r.id=v.created_run WHERE r.computer=? AND v.kind=\(FileKind.file.rawValue)", [.int(me)]), 3)
+        try b.open().leave()
+        try a.backup()
+        XCTAssertEqual(try texts(a), ["one", "two", "three*"])
+    }
+
+    /// Backups made without the drive get other numbers in the backup than they have in the log.
+    func testLogHasEveryBackupOnce() throws {
+        let (s, a, b) = try pair()
+        s.unplug()
+        for text in ["two", "three"] { try a.write("f", text); try a.backup() }
+        s.plugIn()
+        try b.write("f", "of b again"); try b.backup()
+        try a.backup()
+        let log = try a.open().activity()
+        XCTAssertEqual(log.count, try a.open().completeRuns().count)
+        XCTAssertEqual(log.map { $0.offline == true }, [false, true, true, false, false])
+    }
+
     // MARK: Interrupted
 
     /// The drive goes away again before everything is added. Without it, all goes on as before that.
@@ -85,6 +118,71 @@ final class MergeTests: XCTestCase {
             XCTAssertFalse(try Disk.exists(a.open().waitingFolder))
             for m in [a, b] { XCTAssertEqual(try m.open().verify().problems, []); try m.assertRestores() }
         }
+    }
+
+    /// The last backup arrived, but this Mac was stopped before it wrote that down. A folder that was gone in that
+    /// backup, and came back without the drive, isn't new to this Mac. Nor is a file that is exactly the same.
+    func testBackAfterABackupItDoesNotKnow() throws {
+        for (byCleanup, isDeletedAgain, isInterrupted) in [(false, false, false), (true, false, false), (true, true, false), (true, false, true), (false, true, true)] {
+            let label = "cleanup \(byCleanup), deleted again \(isDeletedAgain), interrupted \(isInterrupted)"
+            let (s, a, _) = try pair(); defer { withExtendedLifetime(s) {} }
+            for name in ["d/x", "d/e/y"] { try a.write(name, "old " + name) }
+            try a.backup()
+            try FileManager.default.moveItem(atPath: a.source + "/d", toPath: a.root + "/d")
+            let repo = try a.open()
+            repo.failBeforeLocalCommit = true
+            XCTAssertThrowsError(try Backup.run(repo))
+
+            a.isAway = true
+            try FileManager.default.moveItem(atPath: a.root + "/d", toPath: a.source + "/d")
+            try a.write("d/x", "new"); try a.write("new", random(500_000))
+            try a.backup()
+            let before = try lastRun(a)
+            if isDeletedAgain { try a.delete("d"); try a.backup() }
+            a.isAway = false
+            if isInterrupted {
+                let repo = try a.open()
+                (repo.commitBytes, repo.failAfterMerging) = (1000, true)
+                XCTAssertThrowsError(try Backup.run(repo))
+            }
+            if byCleanup { _ = try a.open().cleanup() } else { try a.backup() }
+
+            XCTAssertEqual(try names(a, before), ["d", "f", "new"], label)
+            let now = a.root + "/now"
+            XCTAssertEqual(try Restore.run(a.open(), path: a.source, to: now).failures, [], label)
+            XCTAssertEqual(try Disk.list(now + "/files-a"), isDeletedAgain ? ["f", "new"] : ["d", "f", "new"], label)
+            if !isDeletedAgain { XCTAssertEqual(try String(contentsOfFile: now + "/files-a/d/x", encoding: .utf8), "new", label) }
+            XCTAssertEqual(try texts(a, "d/x"), ["old d/x", isDeletedAgain ? "new" : "new*"], label)
+            let to = a.root + "/then", run = try XCTUnwrap(a.open().catalog.runs().first { $0.started == before }).id
+            XCTAssertEqual(try Restore.run(a.open(), path: a.source + "/d", selection: .run(run), to: to).failures, [], label)
+            XCTAssertEqual(try String(contentsOfFile: to + "/d/x", encoding: .utf8), "new", label)
+            XCTAssertEqual(try String(contentsOfFile: to + "/d/e/y", encoding: .utf8), "old d/e/y", label)
+            XCTAssertEqual(try a.open().verify().problems, [], label)
+        }
+    }
+
+    /// What another computer cleaned up between two attempts, by the rules of this one, isn't lost.
+    func testCleanedUpBetweenTwoAttempts() throws {
+        let (s, a, b) = try pair(); defer { withExtendedLifetime(s) {} }
+        var config = try a.open().config
+        (config.keepVersions, config.keepDays) = (1, 0)
+        try a.home.save(config)
+        try a.backup()
+        a.isAway = true
+        for text in ["two", "three", "four"] { try a.write("f", Data(text.utf8) + random(400_000)); try a.backup() }
+        try b.write("f", "b again"); try b.backup()
+        a.isAway = false
+
+        let repo = try a.open()
+        repo.commitBytes = 300_000
+        repo.failAfterBytes = 1_100_000
+        XCTAssertThrowsError(try Backup.run(repo))
+        try b.backup()
+        XCTAssertEqual(try b.open().cleanup(minimumWaste: 0, now: Date() + 86400).expiredVersions, 2)
+        let report = try a.backup()
+        XCTAssertEqual(report.warnings, ["1 version that was made without the drive isn't in the backup, but newer ones of the same files are. An earlier attempt couldn't add it, or a cleanup removed it since"])
+        XCTAssertEqual(try texts(a).last?.hasSuffix("*"), true)
+        for m in [a, b] { XCTAssertEqual(try m.open().verify().problems, []); try m.assertRestores() }
     }
 
     /// The process is killed, at every moment that there is. Whatever looks at the backup next puts it right.

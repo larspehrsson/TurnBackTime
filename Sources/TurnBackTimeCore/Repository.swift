@@ -254,10 +254,18 @@ public final class Repository {
     private var mountPointPath: String { home.folder(config.name) + "/mount-point" }
 
     /// Whether work on the drive stopped because it went away. A drive with a damaged disk is still there
-    /// after such an error, and then waiting doesn't solve it.
+    /// after such an error, and so is a network drive that is full, for which macOS says ENXIO. Then waiting doesn't solve it.
     func wentAway(_ error: Error) -> Bool {
         if isOffline || !isAway(error) { return false }
-        return (error as? BackupError)?.code != EIO || (try? Self.readInfo(directory)) == nil
+        return ![EIO, ENXIO].contains((error as? BackupError)?.code) || (try? Self.readInfo(directory)) == nil
+    }
+
+    /// "Device not configured" doesn't tell anybody that the drive is full.
+    func explainingFull(_ error: Error) -> Error {
+        var disk = statfs()
+        guard (error as? BackupError)?.code == ENXIO, !wentAway(error), statfs(directory, &disk) == 0,
+            disk.f_bavail < (64 << 20) / UInt64(max(1, disk.f_bsize)) else { return error }
+        return BackupError("Can't write to \(directory). Is the drive full?", code: ENOSPC)
     }
 
     /// What reading from a drive that is gone fails with.
@@ -431,7 +439,7 @@ public final class Repository {
                 }
             } else { try synchronize { _ in } }
             let others = try others()
-            guard others.isEmpty else { throw BackupError("This backup also has the files of \(others.map(\.name).joined(separator: ", "))") }
+            guard others.isEmpty else { throw BackupError("This backup also has the files of \(others.map(\.name).joined(separator: ", ")), which this Mac didn't know yet. Nothing was deleted. Make a backup with the drive connected first, and then delete this Mac's files again") }
         }
         let ours = [Self.catalogName, Self.settingsName, Self.lockName]
         func isOurs(_ name: String) -> Bool {
@@ -485,9 +493,9 @@ public final class Repository {
     }
 
     /// Another process on this Mac is writing to the backup now.
-    struct BusyHere: Error, CustomStringConvertible, LocalizedError {
-        var description: String
-        var errorDescription: String? { description }
+    public struct BusyHere: Error, CustomStringConvertible, LocalizedError {
+        public var description: String
+        public var errorDescription: String? { description }
     }
 
     /// Nil when there is none.
@@ -659,7 +667,10 @@ public final class Repository {
     /// still there then, under another name. Whoever moved it isn't always the one who gets the new lock.
     private func afterTakingOver(_ mine: Lock, _ file: File) throws -> Lock {
         var mine = mine
-        let old = try Disk.list(directory).filter { $0.hasPrefix(Self.lockName + ".old-") }.map { Disk.join(directory, $0) }
+        let names = try Disk.list(directory)
+        // Left behind by a computer that stopped just when it looked at the time.
+        for name in names where name.hasPrefix(Self.lockName + ".probe-") { try? Disk.remove(Disk.join(directory, name)) }
+        let old = names.filter { $0.hasPrefix(Self.lockName + ".old-") }.map { Disk.join(directory, $0) }
         // Not our own, which somebody took for the old one, and puts back.
         let replaced = old.filter { !$0.hasSuffix(".tmp") && Self.readLock($0)?.lock?.token != mine.token }
         if tookOver || !replaced.isEmpty {
@@ -913,10 +924,11 @@ public final class Repository {
         return nil
     }
 
-    /// Whether the share has this commit, in the same place.
+    /// Whether the share has this commit, in the same place. Asks the open file how large it is: of one that
+    /// isn't open, macOS tells for some seconds what it knew before another computer wrote to it.
     func hasCommit(_ head: Catalog.Head, _ reader: DataReader, _ files: [Int: Int64]) throws -> Bool {
         let at = head.end.offset - Int64(Trailer.size)
-        guard let size = files[head.end.file], size >= head.end.offset else { return false }
+        guard files[head.end.file] != nil, try reader.size(of: head.end.file) >= head.end.offset else { return false }
         let bytes = try reader.bytes(at: Location(file: head.end.file, offset: at), count: Trailer.size)
         return Trailer(bytes, repository: info.id, at: at)?.sequence == head.sequence
     }
@@ -988,8 +1000,10 @@ public final class Repository {
         var errorDescription: String? { description }
     }
 
-    func isBehind() throws -> Bool {
+    /// `isMissing` says that a data file couldn't be found. It can have had only lists, which the catalog doesn't say.
+    func isBehind(isMissing: Bool = false) throws -> Bool {
         guard !isOffline, let base = try catalog.base() else { return false }
+        if isMissing, let (newest, _) = try newestCommit(reader, files: dataFiles(), after: base), newest.sequence > base.sequence { return true }
         return try hasMoved(since: base)
     }
 
@@ -1002,7 +1016,8 @@ public final class Repository {
 
     /// Whether the share has nothing after this commit, and still has it.
     private func isNewest(_ head: Catalog.Head, _ files: [Int: Int64]) throws -> Bool {
-        try files[head.end.file] == head.end.offset && files.keys.max() == head.end.file && hasCommit(head, reader, files)
+        let reader = self.reader
+        return try files.keys.max() == head.end.file && hasCommit(head, reader, files) && reader.size(of: head.end.file) == head.end.offset
     }
 
     private func catchUp(log: (String) -> Void) throws {

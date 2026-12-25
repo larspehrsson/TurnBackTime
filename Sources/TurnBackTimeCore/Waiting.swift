@@ -348,17 +348,33 @@ extension Repository {
         let old = try Catalog(path: movedCatalog)
         let since = try old.meta("share_run") ?? 0
         let local = DataReader(directory: waitingFolder, cipher: cipher), copies = WaitingCopies(waitingFolder)
-        var lost = 0, bare = 0, lastCommit = writer!.bytesWritten
+        var lost = 0, late = 0, bare = 0, lastCommit = writer!.bytesWritten
+        // A backup of this Mac can be on the share without this Mac knowing, when it was stopped just then. What
+        // that one ended can have come back since, and is no new version here, because here it never went away.
+        var back: [VersionRow] = []
+        if let first = try old.runs(where: "id>?", [.int(since)]).first {
+            let heard = Set(try old.runs().map(\.started))
+            for run in try catalog.runs(where: "computer=?", [.int(me.id)]) where run.started < first.started && !heard.contains(run.started) {
+                for gone in try catalog.versions(where: "ended_run=?1 AND NOT EXISTS (SELECT 1 FROM versions n WHERE n.node=versions.node AND n.created_run>=?1)", [.int(run.id)]) {
+                    for var v in try old.versions(where: "id=? AND created_run<=? AND (ended_run IS NULL OR ended_run>?)", [.int(gone.id), .int(since), .int(first.id)]) {
+                        v.createdRun = first.id
+                        back.append(v)
+                    }
+                }
+            }
+        }
         // Never a number that this Mac has shown for another version.
         var number = try max(old.meta("share_version") ?? 0, catalog.db.number("SELECT max(id) FROM versions") ?? 0, old.db.number("SELECT max(id) FROM versions") ?? 0)
         // Written down first: if this stops, the share can have more of them than the catalog here knows.
-        try old.setMeta("share_version", number + (old.db.number("SELECT count(*) FROM versions WHERE created_run>?", [.int(since)]) ?? 0))
+        try old.setMeta("share_version", number + (old.db.number("SELECT count(*) FROM versions WHERE created_run>?", [.int(since)]) ?? 0) + Int64(back.count))
 
         var runs: [Int64: Int64] = [:]
-        let known = Dictionary(try catalog.runs().map { ($0.started, $0) }, uniquingKeysWith: { $1 })
+        // The time alone isn't enough: another computer can have started at the same moment.
+        func key(_ r: RunInfo) -> [Double] { [r.started.timeIntervalSince1970, Double(r.computer ?? 1)] }
+        let known = Dictionary(try catalog.runs().map { (key($0), $0) }, uniquingKeysWith: { $1 })
         for run in try old.runs() {
             var new = run
-            if let there = known[run.started] {
+            if let there = known[key(run)] {
                 runs[run.id] = there.id
                 // Maybe only the first part of it was copied.
                 guard run.finished > there.finished else { continue }
@@ -418,7 +434,7 @@ extension Repository {
         for v in try old.versions(where: "created_run<=? AND ended_run>? AND NOT EXISTS (SELECT 1 FROM versions n WHERE n.node=versions.node AND n.created_run=versions.ended_run)", [.int(since), .int(since)]) {
             if let run = runs[v.endedRun!], let node = try node(v.node, adding: false) { try end(node, run) }
         }
-        for v in try old.versions(where: "created_run>? ORDER BY id", [.int(since)]) {
+        for v in try back + old.versions(where: "created_run>? ORDER BY id", [.int(since)]) {
             if cancelled() { throw Cancelled() }
             guard let created = runs[v.createdRun] else { continue }
             var new = v
@@ -434,7 +450,11 @@ extension Repository {
             do {
                 // Couldn't be added earlier, when newer ones could. After those, it would look like the newest.
                 if let node = try node(v.node, adding: false),
-                    try catalog.db.number("SELECT 1 FROM versions WHERE node=? AND created_run>?", [.int(node), .int(created)]) != nil { throw Lost() }
+                    try catalog.db.number("SELECT 1 FROM versions WHERE node=? AND created_run>?", [.int(node), .int(created)]) != nil {
+                    try end(node, created)
+                    late += 1
+                    continue
+                }
                 new.chunks = try v.chunks.map(object)
             } catch is Lost {
                 if let node = try node(v.node, adding: false) { try end(node, created) }
@@ -464,6 +484,7 @@ extension Repository {
         dropMoved()  // first, because without the rest it is worth nothing
         try removeWaiting()
         if bare > 0 { warnings.append("\(bare.formatted()) \(bare == 1 ? "version that was made without the drive was added without its" : "versions that were made without the drive were added without their") attributes, because those are damaged") }
+        if late > 0 { warnings.append("\(late.formatted()) \(late == 1 ? "version that was" : "versions that were") made without the drive \(late == 1 ? "isn't" : "aren't") in the backup, but newer ones of the same files are. An earlier attempt couldn't add \(late == 1 ? "it" : "them"), or a cleanup removed \(late == 1 ? "it" : "them") since") }
         if lost > 0 { warnings.append("\(lost.formatted()) \(lost == 1 ? "version that was" : "versions that were") made without the drive couldn't be added to the backup, because part of the data is gone") }
     }
 }
