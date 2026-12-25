@@ -86,11 +86,13 @@ final class ExcludeTests: XCTestCase {
     /// In a backup, in the sizes of the folder picker, and in what Finder is told.
     func testGitignore() throws {
         let s = try Sandbox()
-        let kept = ["app/.gitignore", "app/.git/logs/HEAD", "app/.git/refs/heads/build/one", "app/.git/HEAD", "app/main.c", "app/keep.log", "app/.env", "app/sub/.gitignore",
-                    "app/sub/build/kept", "app/module/.git", "app/module/x.log", "app/docs/top", "loose/.gitignore", "loose/a", "loose/app/.gitignore", "loose/app/a", "other.log"]
-        let left = ["app/a.log", "app/build/out", "app/build/deep/.env", "app/sub/b.log", "app/sub/secret", "app/top", "app/venv/.gitignore", "app/venv/lib"]
+        let kept = ["app/.gitignore", "app/.git/logs/HEAD", "app/.git/refs/heads/build/one", "app/.git/HEAD", "app/main.c", "app/sub/.gitignore", "app/sub/build/kept",
+                    "app/docs/top/x", "app/data/x", "loose/.gitignore", "loose/a/x", "loose/app/.gitignore", "loose/app/a/x",
+                    // Single files, whatever a .gitignore says.
+                    "app/a.log", "app/.env", "app/sub/b.log", "app/venv/.gitignore", "app/venv/python"]
+        let left = ["app/build/out", "app/build/deep/.env", "app/sub/cache/x", "app/sub/secret/x", "app/top/x", "app/venv/lib/x"]
         for f in kept + left { try s.write(f, f) }
-        try s.write("app/.gitignore", "\u{FEFF}*.log\r\n!keep.log\r\nbuild/\r\n.env\r\n/top\r\n.git\r\n")
+        try s.write("app/.gitignore", "\u{FEFF}*.log\r\nbuild/\r\n.env\r\n/top\r\n.git\r\ncache\r\ndata\r\n")
         try s.write("app/sub/.gitignore", "!build/\nsecret")
         try s.write("app/venv/.gitignore", "*\n")
         for f in ["loose", "loose/app"] { try s.write(f + "/.gitignore", "a") }  // no repository
@@ -104,12 +106,11 @@ final class ExcludeTests: XCTestCase {
         XCTAssertEqual(try backedUp(), Set(kept + left), "off unless someone turns it on")
 
         s.config.useGitignore = true
-        s.config.exclude = ["!.env"]
+        s.config.exclude = ["!/app/data/"]
         try s.home.save(s.config)
         let report = try s.backup()
         XCTAssertEqual(try backedUp(), Set(kept))
-        XCTAssertEqual(Set(report.ignored.map { String($0.dropFirst(s.source.count + 1)) }),
-                       ["app/a.log", "app/build", "app/sub/b.log", "app/sub/secret", "app/top", "app/venv/.gitignore", "app/venv/lib"])
+        XCTAssertEqual(Set(report.ignored.map { String($0.dropFirst(s.source.count + 1)) }), ["app/build", "app/sub/cache", "app/sub/secret", "app/top", "app/venv/lib"])
         XCTAssertEqual(report.warnings, [])
 
         let sizes = DiskSizes(exclude: s.config.exclude, skipRegenerable: true, useGitignore: true)
@@ -124,7 +125,32 @@ final class ExcludeTests: XCTestCase {
 
         for f in kept { XCTAssertEqual(s.config.coverage(of: s.source + "/" + f), .included, f) }
         for f in left { XCTAssertNotEqual(s.config.coverage(of: s.source + "/" + f), .included, f) }
-        XCTAssertEqual(s.config.coverage(of: sub + "/b.log"), .leftOut("“b.log” is ignored by the .gitignore in “app”"))
+        XCTAssertEqual(s.config.coverage(of: sub + "/cache/x"), .leftOut("“cache” is ignored by the .gitignore in “app”"))
+    }
+
+    /// A repository around many others ignores all of them, often with "/*/". They hold commits and changes
+    /// that may be nowhere else.
+    func testRepositoriesInAnIgnoredFolder() throws {
+        let s = try Sandbox()
+        let kept = ["work/.git/HEAD", "work/.gitignore", "work/one/.git/HEAD", "work/one/a", "work/one/src/b", "work/one/.gitignore",
+                    "work/tree/.git", "work/tree/build/c", "work/one/inner/.git/HEAD", "work/one/inner/d", "work/one/inner/out/e"]
+        let left = ["work/sdk/x", "work/one/out/x", "work/sdk/dependency/.git/HEAD"]
+        for f in kept + left { try s.write(f, f) }
+        try s.write("work/.gitignore", "/*/\nbuild/")
+        try s.write("work/one/.gitignore", "out/\ninner")
+        s.config.useGitignore = true
+        _ = try s.create()
+        let report = try s.backup(), repo = try s.open()
+        XCTAssertEqual(Set((kept + left).filter { repo.present(at: s.source + "/" + $0) != nil }), Set(kept))
+        XCTAssertEqual(Set(report.ignored), [s.source + "/work/sdk", s.source + "/work/one/out"])
+        for f in kept { XCTAssertEqual(s.config.coverage(of: s.source + "/" + f), .included, f) }
+        let bytes = try kept.reduce(0) { $0 + (try Disk.status(s.source + "/" + $1).st_size) }
+        XCTAssertEqual(DiskSizes(exclude: [], skipRegenerable: true, useGitignore: true).measure(s.source, depth: 0, cancelled: { false }) { _, _ in }, .init(bytes: bytes))
+        // What someone leaves out themselves stays out, also when it is a repository.
+        s.config.exclude = ["/work/one/"]
+        try s.home.save(s.config)
+        try s.backup()
+        XCTAssertNil(try s.open().present(at: s.source + "/work/one"))
     }
 
     /// Someone who keeps their settings in git can have "*" there.
@@ -132,13 +158,13 @@ final class ExcludeTests: XCTestCase {
         let s = try Sandbox()
         FolderRules.home = s.source
         defer { FolderRules.home = NSHomeDirectory() }
-        for f in [".git/HEAD", "letter", "app/x", "app/y"] { try s.write(f, f) }
+        for f in [".git/HEAD", "letters/one", "app/x/one", "app/y/one"] { try s.write(f, f) }
         try s.write(".gitignore", "*")
         try s.write("app/.gitignore", "y")
         s.config.useGitignore = true
         _ = try s.create()
         XCTAssertEqual(try s.backup().ignored, [s.source + "/app/y"])
-        XCTAssertNotNil(try s.open().present(at: s.source + "/letter"))
+        XCTAssertNotNil(try s.open().present(at: s.source + "/letters/one"))
     }
 
     /// One that can't be used leaves nothing out, and isn't waited for.
@@ -146,7 +172,7 @@ final class ExcludeTests: XCTestCase {
         let s = try Sandbox()
         try s.write(".git/HEAD", "")
         try s.write("rules", "x")
-        for f in ["link", "folder", "pipe", "closed", "strange"] { try s.write(f + "/x", f) }
+        for f in ["link", "folder", "pipe", "closed", "strange"] { try s.write(f + "/x/one", f) }
         symlink("../rules", s.source + "/link/.gitignore")
         mkdir(s.source + "/folder/.gitignore", 0o755)
         mkfifo(s.source + "/pipe/.gitignore", 0o644)
@@ -158,7 +184,7 @@ final class ExcludeTests: XCTestCase {
         let report = try s.backup()
         XCTAssertEqual(report.ignored, [])
         XCTAssertEqual(report.warnings.count, 1, "\(report.warnings)")  // that one file can't be backed up
-        for f in ["link", "folder", "pipe", "closed", "strange"] { XCTAssertNotNil(try s.open().present(at: s.source + "/\(f)/x"), f) }
+        for f in ["link", "folder", "pipe", "closed", "strange"] { XCTAssertNotNil(try s.open().present(at: s.source + "/\(f)/x/one"), f) }
     }
 
     /// Such patterns can come with anybody's project.
@@ -209,7 +235,7 @@ final class ExcludeTests: XCTestCase {
                 for n in names where !(relative.isEmpty && n == ".git") {
                     let r = relative.isEmpty ? n : relative + "/" + n
                     let folder = try Disk.status(s.source + "/" + r).kind == S_IFDIR
-                    if rules.leavesOut(n, isFolder: folder) != nil { continue }
+                    if files ? rules.ignoring(n, isFolder: folder) != nil : rules.leavesOut(n, at: path + "/" + n, isFolder: folder) != nil { continue }
                     if folder { try visit(r, rules.inside(n)) } else { kept.insert(r) }
                 }
             }

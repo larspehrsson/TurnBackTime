@@ -135,7 +135,7 @@ struct ExcludePatterns {
 }
 
 /// What the patterns of a backup leave out of one folder and, if it uses them, the .gitignore files in
-/// that folder and the ones it is in. Those only count in a git repository.
+/// that folder and the ones it is in. Those only count in a git repository, and only for folders.
 struct FolderRules {
     enum Reason: Equatable {
         case pattern
@@ -191,14 +191,23 @@ struct FolderRules {
         return rules
     }
 
-    /// Why something in this folder is left out, or nil when it isn't. A pattern of the backup counts
-    /// for more than any .gitignore, so "!.env" keeps those.
-    func leavesOut(_ name: String, isFolder: Bool) -> Reason? {
+    /// Why something in this folder is left out, or nil when it isn't. `path` is where it is. A pattern of
+    /// the backup counts for more than any .gitignore, so "!/data/" keeps that.
+    func leavesOut(_ name: String, at path: String, isFolder: Bool) -> Reason? {
+        if let isOut = patterns.decides((self.path + [Array(name.utf8)])[...], isFolder: isFolder) { return isOut ? .pattern : nil }
+        // Only folders, such as build output. A single file takes little room, and it can be a key or a
+        // database that is nowhere else. Another repository isn't left out either: the one around it
+        // ignores it because it has commits of its own, and those may not be anywhere else yet.
+        guard isFolder, let folder = ignoring(name, isFolder: true), !Disk.exists(Disk.join(path, ".git")) else { return nil }
+        return .gitignore(folder)
+    }
+
+    /// The folder with the .gitignore that makes git ignore this.
+    func ignoring(_ name: String, isFolder: Bool) -> String? {
+        if files.isEmpty || name == ".git" { return nil }
         let path = path + [Array(name.utf8)]
-        if let isOut = patterns.decides(path[...], isFolder: isFolder) { return isOut ? .pattern : nil }
-        if name == ".git" { return nil }
         for file in files.reversed() {
-            if let isOut = file.patterns.decides(path[file.depth...], isFolder: isFolder) { return isOut ? .gitignore(file.folder) : nil }
+            if let isOut = file.patterns.decides(path[file.depth...], isFolder: isFolder) { return isOut ? file.folder : nil }
         }
         return nil
     }

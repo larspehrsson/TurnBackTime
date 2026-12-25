@@ -21,7 +21,7 @@ extension BackupConfig {
             var s = stat()
             let isFolder = here != path || lstat(here, &s) == 0 && s.kind == S_IFDIR
             if excludedPaths.contains(here) { return .leftOut("“\(name)” is unticked in the folders of this backup") }
-            switch rules.leavesOut(name, isFolder: isFolder) {
+            switch rules.leavesOut(name, at: here, isFolder: isFolder) {
             case .pattern: return .leftOut("“\(name)” matches one of the exclusions")
             case .gitignore(let folder): return .leftOut("“\(name)” is ignored by the .gitignore in “\((folder as NSString).lastPathComponent)”")
             case nil: break

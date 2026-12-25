@@ -14,7 +14,7 @@ public struct BackupConfig: Codable, Equatable {
     /// Skip node_modules, build output and the like, when the project file next to them shows
     /// that they can be recreated.
     public var skipRegenerable: Bool
-    /// Leave out what the .gitignore files of git repositories in the sources leave out.
+    /// Leave out folders that the .gitignore files of git repositories in the sources name.
     public var useGitignore: Bool
     /// Back up what symbolic links point to as well. The link stays a link, and what it points
     /// to is backed up in its own place, so a restore puts everything back as it was.

@@ -14,7 +14,7 @@ public struct BackupReport {
     public var bytesStored: Int64 = 0
     /// Recreatable folders that were left out.
     public var skippedFolders: [String] = []
-    /// What was left out because of a .gitignore file.
+    /// Folders that were left out because of a .gitignore file.
     public var ignored: [String] = []
     /// iCloud files whose contents aren't on this Mac.
     public var cloudOnly = 0
@@ -335,7 +335,7 @@ public final class Backup {
         if isFolder && Self.isInside(link.path, [path]) {
             return .skip("Didn't follow \(link.path): it points to a folder that it is in itself")
         }
-        if rules.leavesOut(name, isFolder: isFolder) != nil { return .skip(nil) }
+        if rules.leavesOut(name, at: path, isFolder: isFolder) != nil { return .skip(nil) }
         if isFolder && config.skipRegenerable {
             let siblings = Set((try? Disk.list((path as NSString).deletingLastPathComponent)) ?? [])
             if Regenerable.matches(name, at: path, siblings: siblings) { return .skip(nil) }
@@ -464,7 +464,7 @@ public final class Backup {
             let isFolder = s.kind == S_IFDIR
             if isFolder && ownFolders.contains(Self.identity(s)) { continue }
             if excludedPaths.contains(childPath) { continue }
-            if let reason = rules.leavesOut(name, isFolder: isFolder) {
+            if let reason = rules.leavesOut(name, at: childPath, isFolder: isFolder) {
                 if reason != .pattern { report.ignored.append(childPath) }
                 continue
             }

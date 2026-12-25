@@ -48,7 +48,7 @@ public struct DiskSizes {
             guard let s = try? Disk.status(path), !s.isCloudOnly else { continue }
             let isFolder = s.kind == S_IFDIR
             guard isFolder || s.kind == S_IFREG else { continue }
-            let isExcluded = rules.leavesOut(name, isFolder: isFolder) != nil
+            let isExcluded = rules.leavesOut(name, at: path, isFolder: isFolder) != nil
             if !isFolder {
                 if !isExcluded { result.files.bytes += s.st_size }
             } else if isExcluded || s.st_dev != here.st_dev || !avoid(path) && skipRegenerable && Regenerable.matches(name, at: path, siblings: siblings) {

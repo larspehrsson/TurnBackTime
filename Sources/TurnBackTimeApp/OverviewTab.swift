@@ -90,7 +90,7 @@ struct OverviewTab: View {
 
     private var leftOut: String {
         let c = backup.config
-        let kinds = (c.skipRegenerable ? ["folders that can be recreated"] : []) + (c.useGitignore ? ["what .gitignore files say"] : [])
+        let kinds = (c.skipRegenerable ? ["folders that can be recreated"] : []) + (c.useGitignore ? ["folders that git ignores"] : [])
         let all = (kinds + [(kinds.isEmpty ? "" : "and ") + Format.count(c.exclude.count, "pattern")]).joined(separator: ", ")
         return all.prefix(1).uppercased() + all.dropFirst()
     }
@@ -196,8 +196,8 @@ private struct ExclusionsPage: View {
         VStack(alignment: .leading, spacing: 10) {
             toggle("Leave out folders that can be recreated", $config.skipRegenerable)
             note("Such as node_modules, vendor, target and build, but only next to a project file that can recreate them, like package.json or Cargo.toml.")
-            toggle("Leave out what .gitignore files say", $config.useGitignore).padding(.top, 6)
-            note("Only in git repositories. That can include files that are nowhere else, like passwords in .env. Add !.env to the patterns to keep those.")
+            toggle("Leave out folders that git ignores", $config.useGitignore).padding(.top, 6)
+            note("What a .gitignore file names, such as build output. Single files stay in the backup, and so do folders that are git repositories themselves. A pattern like !/data/ keeps a folder.")
             HStack {
                 Text("Patterns").font(.headline)
                 Spacer()
