@@ -300,7 +300,8 @@ final class WaitingTests: XCTestCase {
                     XCTAssertThrowsError(try Backup.run(repo), "step \(step)")
                     repo.endWriting()
                     s.unplug()
-                    XCTAssertThrowsError(try s.backup(), "the drive is needed to finish this, step \(step)")
+                    XCTAssertEqual(Set(try versionsHere(s)), here, "nothing changed, step \(step)")
+                    XCTAssertTrue(try s.backup().offline, "step \(step)")
                     s.plugIn()
                 }
             }
@@ -377,9 +378,8 @@ final class WaitingTests: XCTestCase {
         // And a list, so that the commits can't be copied as they are.
         let commit = try repo.catalog.head().commit
         try s.damage(repo.waitingFolder + "/data-0001", at: commit.offset + 70)
-        XCTAssertThrowsError(try s.backup()) { XCTAssertTrue("\($0)".contains("rebuild"), "\($0)") }
-        try s.open().rebuild()
         let after = try s.backup()
+        XCTAssertEqual(after.warnings, ["1 version that was made without the drive couldn't be added to the backup, because part of the data is gone"])
         XCTAssertEqual(after.newFiles, 1, "b is backed up again")
         XCTAssertEqual(try versionsHere(s).sorted(), ["a 1", "a 2", "a 3", "b 50000"])
         XCTAssertEqual(try s.open().verify().problems, [])
@@ -390,7 +390,7 @@ final class WaitingTests: XCTestCase {
         try s.write("a", "4"); try s.backup()
         s.plugIn()
         try FileManager.default.removeItem(atPath: s.open().waitingFolder)
-        XCTAssertThrowsError(try s.backup())
+        XCTAssertThrowsError(try s.backup()) { XCTAssertTrue("\($0)".contains("rebuild"), "\($0)") }
         try s.open().rebuild()
         try s.backup()
         try s.assertRestores()
@@ -457,7 +457,7 @@ final class WaitingTests: XCTestCase {
                     XCTAssertEqual(r.offline, isAway, label)
                     XCTAssertEqual(r.warnings, [], label)
                 } catch {
-                    XCTAssertTrue(try isAway && s.open().isMoved, "\(label): \(error)")
+                    XCTFail("\(label): \(error)")
                     continue
                 }
                 if !isAway {

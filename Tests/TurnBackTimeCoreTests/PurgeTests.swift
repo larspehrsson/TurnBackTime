@@ -160,8 +160,8 @@ final class PurgeTests: XCTestCase {
         XCTAssertThrowsError(try repo.cleanup(purging: b.source + "/old"), "it isn't from this Mac")
 
         b.isAway = false
-        // What it counted on is gone. It says so, and reads the file again.
-        XCTAssertEqual(try b.backup().warnings, ["1 version that was made without the drive couldn't be added to the backup, because part of the data is gone"])
+        // What it counted on is gone, but it kept a copy of that.
+        XCTAssertEqual(try b.backup().warnings, [])
         XCTAssertEqual(try b.open().versions(of: b.source + "/offline").count, 1)
         XCTAssertEqual(try b.backup().warnings, [])
         XCTAssertEqual(try b.open().list(b.source + "/old").map(\.name), ["both"])

@@ -29,6 +29,7 @@ extension Repository {
     func repair(_ damage: inout Damage, log: (String) -> Void) throws {
         defer { endWriting() }
         try waitAndBeginWriting(log: log)
+        warnings.forEach(log)
         Backup.leaveCloudFilesAlone()
         var renewsLists = false
         if damage.lists != nil {

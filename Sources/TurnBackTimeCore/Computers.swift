@@ -115,7 +115,8 @@ extension Repository {
         var place: Computer
         if let known = try currentPlace() { place = known } else {
             guard home.claim(config.name) == .new else {
-                throw BackupError("Another Mac took over this Mac's place in the backup. To add this Mac again, remove the backup from the list, and then choose File > Use Existing Backup")
+                let waiting = try bytesToMerge().map { "\(ByteCountFormatter.string(fromByteCount: $0, countStyle: .file)) of new versions is only on this Mac: restore what you need of it before you remove the backup from the list. " }
+                throw BackupError("Another Mac took over this Mac's place in the backup. \(waiting ?? "")To add this Mac again, remove the backup from the list, and then choose File > Use Existing Backup")
             }
             // The first computer may never have been written down.
             if try catalog.computers().isEmpty { try catalog.put(Computer(id: 1, machine: "", name: try firstName(), root: 0, config: try firstConfig())) }

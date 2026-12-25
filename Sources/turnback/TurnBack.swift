@@ -385,7 +385,7 @@ struct Connect: ParsableCommand {
         }
         func connect(_ role: Role) throws -> Repository {
             do { return try unlock(role) } catch let e as ListsUnreadable {
-                throw BackupError("A part of this backup is damaged (\(e.reason)). If another computer uses it, look there first. To go on without what can't be read, which its next backup makes so for every computer: --salvage")
+                throw BackupError("A part of this backup is damaged (\(e.reason)). If another computer uses it, run this there first, because it may be able to repair it: turnback verify --repair. To go on without what can't be read, which its next backup makes so for every computer: --salvage")
             }
         }
         let repo: Repository
@@ -399,6 +399,7 @@ struct Connect: ParsableCommand {
         }
         print(add ? "Added this Mac to \"\(repo.config.name)\". Its first backup is made with: turnback backup"
             : "Connected to \"\(repo.config.name)\": \(count(Int(try repo.summary().files), "file")).")
+        show("Warnings (\(repo.warnings.count)):", repo.warnings, limit: 10)
     }
 }
 
@@ -515,6 +516,7 @@ struct Rebuild: ParsableCommand {
         let repo = try backup.open()
         try unlocking(repo) { try repo.rebuild(log: note) }
         print("Done: \(count(Int(try repo.summary().files), "file")).")
+        show("Warnings (\(repo.warnings.count)):", repo.warnings, limit: 10)
     }
 }
 

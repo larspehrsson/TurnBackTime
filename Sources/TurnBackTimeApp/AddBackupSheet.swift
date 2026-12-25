@@ -437,16 +437,18 @@ struct ConnectSheet: View {
         let home = model.home, password = needsPassword ? password : nil, path = path, login = login, salvaging = salvaging
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Result {
-                let name = try Repository.connect(to: path, password: password, as: role, share: login?.share.matching(path, at: login!.point), salvaging: salvaging, home: home).config.name
+                let repo = try Repository.connect(to: path, password: password, as: role, share: login?.share.matching(path, at: login!.point), salvaging: salvaging, home: home)
                 if let login { try home.saveNetworkPassword(login.password, for: login.share) }
-                return name
+                return (name: repo.config.name, warnings: repo.warnings)
             }
             DispatchQueue.main.async {
                 busy = false
                 switch result {
-                case .success(let name):
-                    model.reload(select: name)
+                case .success(let new):
+                    model.reload(select: new.name)
                     dismiss()
+                    guard !new.warnings.isEmpty else { return }
+                    DispatchQueue.main.async { model.message = Message(title: "Not everything in “\(new.name)” could be read", text: new.warnings.joined(separator: "\n")) }
                 case .failure(is PasswordNeeded): needsPassword = true
                 case .failure(let choice as ChooseComputer): computers = choice.computers
                 case .failure(let lists as ListsUnreadable): damage = lists.reason

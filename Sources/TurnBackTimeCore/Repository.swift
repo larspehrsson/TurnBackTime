@@ -5,8 +5,10 @@ import Foundation
 public struct ListsUnreadable: Error, CustomStringConvertible, LocalizedError {
     public var reason: String
     var backup: String
+    /// Another computer may still have everything.
+    var isShared = false
     public var description: String {
-        "The lists on the share can't be read (\(reason)). To go on with what is still good, run: turnback rebuild --backup \"\(backup)\""
+        "The lists on the share can't be read (\(reason)). \(isShared ? "First run this on the other computers that use this backup, because they may be able to repair it: turnback verify --repair. If that doesn't help, go" : "To go") on with what is still good\(isShared ? "" : ", run"): turnback rebuild --backup \"\(backup)\""
     }
     public var errorDescription: String? { description }
 }
@@ -24,8 +26,8 @@ public final class Repository {
     private(set) var cipher = Cipher.none
     /// Working without the drive: what is new goes to `waitingFolder` on this Mac.
     private(set) var isOffline = false
-    /// Things the user should know about what was waiting.
-    var warnings: [String] = []
+    /// Things the user should know about what was waiting, or couldn't be read.
+    public internal(set) var warnings: [String] = []
 
     static let catalogName = "catalog"
     static let settingsName = "settings.json"
@@ -137,7 +139,9 @@ public final class Repository {
         do {
             let repo = try Repository(config, home: home)
             try repo.rebuild(salvaging: salvaging, log: log)
-            return try repo.take(role)
+            let result = try repo.take(role)
+            result.warnings = repo.warnings
+            return result
         } catch {
             // So that connecting can be tried again.
             unlink(home.configPath(config.name))
@@ -152,6 +156,7 @@ public final class Repository {
         directory = config.destination
         info = RepositoryInfo(format: 0, id: UUID(), created: Date(), encryption: "")
         catalog = try Catalog(path: home.catalogPath(config.name))
+        putBackAfterCrash()
     }
 
     public convenience init(named name: String, home: Home = Home()) throws {
@@ -284,7 +289,7 @@ public final class Repository {
 
     /// Whether a backup can be made without the drive. The first one can't.
     func canWorkOffline() throws -> Bool {
-        try config.offline && savedInfo() != nil && catalog.head().sequence > 0 && !isMoved
+        try config.offline && savedInfo() != nil && catalog.head().sequence > 0
             && home.claim(config.name) == nil && currentPlace() != nil
     }
 
@@ -370,9 +375,16 @@ public final class Repository {
     public func deleteEverything(alsoOfOthers: Bool = false) throws -> [String] {
         try openShare()
         try lock()
-        defer { unlock() }
-        try synchronize { _ in }
+        defer { endWriting() }
         if !alsoOfOthers {
+            // Only looks who else is there now. What waits here goes too. Nothing is loaded without need,
+            // because after an interruption that may not be possible any more.
+            if let base = try catalog.base() {
+                if try !isNewest(base, dataFiles()) {
+                    try moveWaitingAside()
+                    try loadFromShare { _ in }
+                }
+            } else { try synchronize { _ in } }
             let others = try others()
             guard others.isEmpty else { throw BackupError("This backup also has the files of \(others.map(\.name).joined(separator: ", "))") }
         }
@@ -559,10 +571,17 @@ public final class Repository {
 
     /// Keeps other processes on this Mac away.
     private func lockHere() throws {
+        if localLock != nil { return }
         let path = home.folder(config.name) + "/lock"
         let local = try File(path, O_RDWR | O_CREAT)
         guard flock(local.fd, LOCK_EX | LOCK_NB) == 0 else { throw BusyHere(description: "\"\(config.name)\" is already being used by another TurnBackTime process") }
         localLock = local
+        try? putBack()
+    }
+
+    /// Does what a merge that crashed couldn't do any more. One that is still at work has the lock.
+    func putBackAfterCrash() {
+        if localLock == nil, isMoved, (try? lockHere()) != nil { unlock() }
     }
 
     func unlock() {
@@ -635,12 +654,19 @@ public final class Repository {
     /// Undoes everything since the last commit and releases the locks.
     func endWriting() {
         stopWriting()
+        if localLock != nil { try? putBack() }
         unlock()
     }
 
     private func stopWriting() {
         catalog.journal = nil
-        if writer != nil { try? catalog.db.script("ROLLBACK") }
+        if writer != nil {
+            func last() -> Int64 { (try? catalog.db.number("SELECT max(id) FROM versions")) ?? 0 }
+            let used = last()
+            try? catalog.db.script("ROLLBACK")
+            // The last commit can have arrived on the share all the same, with these numbers.
+            if used > last() { try? catalog.setMeta("share_version", max(used, catalog.meta("share_version") ?? 0)) }
+        }
         writer = nil
         listBuffer.removeAll()
         lists.removeAll()
@@ -762,6 +788,8 @@ public final class Repository {
     private struct WentElsewhere: Error {}
 
     func synchronize(log: (String) -> Void) throws {
+        // Another process on this Mac can have kept something here just now. Loading the catalog would lose that.
+        guard try catalog.base() == nil else { return }
         do { try catchUp(log: log) } catch is WentElsewhere {
             // Without `salvaging`: what is written next would leave out for good, and for every
             // computer, what couldn't be read just now.
@@ -829,7 +857,7 @@ public final class Repository {
     private func unreadable(_ error: Error) -> Error {
         if error is ListsUnreadable { return error }
         if let error = error as? BackupError, error.code != nil || error.message.contains("turnback rebuild") { return error }
-        return ListsUnreadable(reason: "\(error)", backup: config.name)
+        return ListsUnreadable(reason: "\(error)", backup: config.name, isShared: info.format > 1)
     }
 
     /// Applies every commit after `head`, or everything since the last full list.
@@ -892,14 +920,14 @@ public final class Repository {
         if try catalog.base() != nil { try moveWaitingAside() }
         try loadFromShare(salvaging: salvaging, log: log)
         guard isMoved else { return }
-        unlock()
         try beginWriting(log: log)
         try finishWriting()
     }
 
     /// With `salvaging`, lists that are damaged are left out. Otherwise what this Mac knows stays as it is then.
+    /// This only reads the share: what waits here can be in the same places.
     func loadFromShare(salvaging: Bool = false, log: (String) -> Void) throws {
-        let reader = self.reader
+        let reader = DataReader(directory: directory, cipher: cipher)
         let files = try dataFiles()
 
         // Quick way: the daily copy, plus the lists written since.
@@ -943,13 +971,18 @@ public final class Repository {
                 try incoming.number("SELECT count(*) FROM sqlite_master WHERE type NOT IN ('table', 'index') OR ifnull(rootpage, 0) <= 0") == 0,
                 try incoming.number("SELECT count(*) FROM nodes WHERE name IN ('', '.', '..') OR instr(name, '/') > 0 OR instr(name, char(0)) > 0 OR parent >= id") == 0 else { throw BackupError("it is damaged") }
         }
-        try catalog.db.run("ATTACH DATABASE ? AS incoming", [.text(temp)])
+        try replaceCatalog(with: temp)
+    }
+
+    func replaceCatalog(with path: String, _ then: () throws -> Void = {}) throws {
+        try catalog.db.run("ATTACH DATABASE ? AS incoming", [.text(path)])
         defer { try? catalog.db.script("DETACH DATABASE incoming") }
         try transaction {
             try catalog.clear()
             for table in ["meta", "computers", "runs", "nodes", "versions", "chunks", "objects"] {
                 try catalog.db.script("INSERT INTO main.\(table) SELECT * FROM incoming.\(table)")
             }
+            try then()
         }
     }
 
@@ -960,7 +993,7 @@ public final class Repository {
         func readable<T>(_ read: (DataReader) throws -> T) throws -> T? {
             do { return try read(reader) } catch {
                 if (error as? BackupError)?.code != nil { throw error }
-                return try? read(self.reader)  // a new one, in case something went wrong on the way
+                return try? read(DataReader(directory: directory, cipher: cipher))  // a new one, in case something went wrong on the way
             }
         }
         var found: [Int64: Commit] = [:]
@@ -986,13 +1019,20 @@ public final class Repository {
         let start = found.values.filter(\.full).map(\.sequence).max() ?? 0
         let usable = found.values.filter { $0.sequence >= start }.sorted { $0.sequence < $1.sequence }
         guard !usable.isEmpty else { throw BackupError("No readable lists were found on the share") }
+        // A commit that is damaged itself also had at least one.
+        var lists = max(0, Int(newest.sequence - max(start, 1)) + 1 - usable.count), versions: Int64 = 0
         try transaction {
             try catalog.clear()
             for c in usable {
                 for i in c.lists.indices {
-                    guard let content = try readable({ try readList($0, c, i) }) else { continue }
+                    guard let content = try readable({ try readList($0, c, i) }) else { lists += 1; continue }
                     for line in content.split(separator: 10) {
-                        try catalog.apply(JSON.decoder().decode(Entry.self, from: Data(line)))
+                        let entry = try JSON.decoder().decode(Entry.self, from: Data(line))
+                        // That the one before it ended can have been in a lost list. It would be replaced.
+                        if let v = entry.version, v.endedRun == nil {
+                            try catalog.db.run("UPDATE versions SET ended_run=? WHERE node=? AND ended_run IS NULL AND id<>?", [.int(v.createdRun), .int(v.node), .int(v.id)])
+                        }
+                        try catalog.apply(entry)
                     }
                 }
                 if let run = c.run { try catalog.put(run) }
@@ -1005,7 +1045,9 @@ public final class Repository {
                     SELECT id FROM tree)
                 """)
             try catalog.db.run("DELETE FROM versions WHERE node NOT IN (SELECT id FROM nodes)")
+            versions += catalog.db.changes
             try catalog.db.run("DELETE FROM versions WHERE id IN (SELECT c.version FROM chunks c LEFT JOIN objects o ON o.id=c.object WHERE o.id IS NULL)")
+            versions += catalog.db.changes
             try catalog.db.run("DELETE FROM chunks WHERE version NOT IN (SELECT id FROM versions)")
             try catalog.db.run("UPDATE versions SET metadata=NULL WHERE metadata NOT IN (SELECT id FROM objects)")
             try catalog.setHead(.init(sequence: newest.sequence,
@@ -1013,6 +1055,8 @@ public final class Repository {
                                       end: Location(file: file, offset: newest.ownOffset + Int64(Trailer.size))))
             try catalog.setMeta("needs_full_list", 1)
         }
+        if lists > 0 { warnings.append("\(lists.formatted()) \(lists == 1 ? "list" : "lists") of the backup couldn't be read, so the versions in \(lists == 1 ? "it" : "them") are left out"
+            + (versions > 0 ? ", and \(versions.formatted()) \(versions == 1 ? "other that needs" : "others that need") something in \(lists == 1 ? "it" : "them")" : "")) }
     }
 
     /// Puts a compressed copy of the catalog, and the settings, on the share.

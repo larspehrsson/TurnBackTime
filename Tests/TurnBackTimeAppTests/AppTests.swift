@@ -742,6 +742,48 @@ final class AppTests: XCTestCase {
         XCTAssertNotNil(node(tree(model).0, "file.txt"))
     }
 
+    /// What was made without the drive gets other numbers when another computer changed the backup, while they are on screen.
+    @MainActor func testVersionsOnScreenDuringAMerge() throws {
+        let model = try makeBackup(), path = source + "/folder/file.txt"
+        rename(root + "/share", root + "/unplugged")
+        try write("folder/file.txt", "without the drive")
+        model.backUp()
+        wait("backup") { !model.isBusy }
+        let chosen = try model.repo.versions(of: path)[0]
+
+        let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 720, height: 440), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: VersionsSheet(backup: model, path: path))
+        window.orderBack(nil)
+        defer { window.close() }
+        func find(_ view: NSView?) -> NSTableView? { view as? NSTableView ?? view?.subviews.lazy.compactMap(find).first }
+        wait("versions") { find(window.contentView)?.numberOfRows == 4 }
+        let table = try XCTUnwrap(find(window.contentView))
+        wait("the newest is selected") { table.selectedRow == 0 }
+
+        rename(root + "/unplugged", root + "/share")
+        try write("folder/file.txt", "newer")
+        _ = try addAnother(to: model)
+        XCTAssertNil(model.message?.text)
+        wait("the new one is shown as well") { table.numberOfRows == 5 }
+        wait("the same one is still selected") { table.selectedRow == 1 }
+        let now = try model.repo.versions(of: path)
+        XCTAssertNotEqual(now[1].id, chosen.id)
+        XCTAssertEqual(VersionsSheet.find(chosen, in: now), now[1].id)
+        XCTAssertNil(VersionsSheet.find(chosen, in: Array(now[2...])))
+        XCTAssertThrowsError(try Restore.run(model.repo, path: path, selection: .version(chosen.id), to: root + "/old")) { XCTAssertTrue("\($0)".contains("has no version"), "\($0)") }
+    }
+
+    /// What is shown stays the same backup, also when its number changes in a merge.
+    func testShownMomentAfterAMerge() {
+        let (one, two, others) = (Date(timeIntervalSince1970: 1), Date(timeIntervalSince1970: 2), Date(timeIntervalSince1970: 3))
+        let old: [Int64: Date] = [1: one, 2: two]
+        XCTAssertEqual(RecoveryTab.find(.run(2), old, in: [1: one, 2: others, 3: two]), .run(3))
+        XCTAssertEqual(RecoveryTab.find(.run(2), old, in: [1: one, 2: others]), .everything)
+        XCTAssertEqual(RecoveryTab.find(.run(1), old, in: old), .run(1))
+        XCTAssertEqual(RecoveryTab.find(.everything, old, in: [:]), .everything)
+    }
+
     /// The bar at the bottom changes all the time then, and starts with next to nothing to say.
     @MainActor func testWindowDuringABackup() throws {
         let model = try makeBackup()

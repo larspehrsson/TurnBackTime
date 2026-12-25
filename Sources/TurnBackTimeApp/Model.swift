@@ -300,10 +300,10 @@ final class BackupModel: ObservableObject, Identifiable {
 
     func refresh() {
         stamp = home.activityStamp(name)
+        summary = try? repo.summary()  // first, see `putBackAfterCrash`
         activity = (try? repo.activity()) ?? []
         log = (try? repo.log()) ?? []
         runs = (try? repo.completeRuns()) ?? []
-        summary = try? repo.summary()
         others = (try? repo.others()) ?? []
         othersLastRun = Dictionary(uniqueKeysWithValues: ((try? repo.othersLastRun()) ?? []).map { ($0.computer.id, $0.last) })
         if let viewing, !others.contains(where: { $0.id == viewing }) { self.viewing = nil }

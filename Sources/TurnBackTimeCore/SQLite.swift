@@ -38,7 +38,8 @@ final class Database {
     }
 
     private func failure(_ what: String) -> BackupError {
-        BackupError("\(what): \(handle.map { String(cString: sqlite3_errmsg($0)) } ?? "out of memory")")
+        // With a code, a full disk isn't taken for damage on the share.
+        BackupError("\(what): \(handle.map { String(cString: sqlite3_errmsg($0)) } ?? "out of memory")", code: sqlite3_errcode(handle) == SQLITE_FULL ? ENOSPC : nil)
     }
 
     func script(_ sql: String) throws {

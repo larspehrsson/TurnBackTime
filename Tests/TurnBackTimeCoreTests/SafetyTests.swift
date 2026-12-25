@@ -141,6 +141,39 @@ final class SafetyTests: XCTestCase {
         XCTAssertEqual(try s.open().verify().problems, [])
     }
 
+    /// The damaged list said that the first version ended, and has the second one. The first and the third aren't damaged.
+    func testDamagedListTakesNothingElse() throws {
+        for what in ["list", "commit"] {
+            let s = try Sandbox()
+            try s.write("f", "one"); try s.write("other", "1")
+            _ = try s.create()
+            try s.backup()
+            let first = try s.open().versions(of: s.source + "/f")[0]
+            try s.write("f", "two"); try s.write("folder/new", "n"); try s.backup()
+            let repo = try s.open(), head = try repo.catalog.head().commit
+            try repo.openShare()
+            let place = try what == "commit" ? head : repo.readCommit(repo.reader, head).lists[0]
+            try s.write("f", "three"); try s.write("folder/new", "newer"); try s.backup()
+            try s.damage(s.destination + "/data-0001", at: place.offset + 70)
+            try forgetMac(s)
+            unlink(s.destination + "/catalog")
+            let new = try Repository.connect(to: s.destination, password: s.password, salvaging: true, home: s.home)
+            XCTAssertTrue(new.warnings.joined().hasPrefix("1 list of the backup couldn't be read, so the versions in it are left out"), "\(new.warnings)")
+            let versions = try new.versions(of: s.source + "/f")
+            XCTAssertEqual(versions.map(\.isCurrent), [true, false], what)
+            XCTAssertEqual(versions.last?.backedUp, first.backedUp)
+            for (v, text) in zip(versions, ["three", "one"]) {
+                let to = s.root + "/restored-\(what)-\(v.id)"
+                XCTAssertEqual(try Restore.run(s.open(), path: s.source + "/f", selection: .version(v.id), to: to).failures, [])
+                XCTAssertEqual(try String(contentsOfFile: to + "/f", encoding: .utf8), text)
+            }
+            try s.backup()
+            XCTAssertEqual(try s.open().versions(of: s.source + "/f").count, 2, "also in the next complete list")
+            XCTAssertEqual(try s.open().verify().problems, [])
+            try s.assertRestores()
+        }
+    }
+
     func testDamageIsFoundAndNeverRestored() throws {
         let s = try Sandbox()
         try s.write("good", random(50_000))

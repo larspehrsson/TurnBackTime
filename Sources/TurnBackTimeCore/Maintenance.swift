@@ -123,6 +123,7 @@ extension Repository {
             activity.warnings = report.problems
             return report
         } catch {
+            activity.warnings = warnings
             activity.error = "\(error)"
             activity.cancelled = error is Cancelled
             if activity.cancelled { activity.cause = cause() ?? .stopped }
@@ -140,6 +141,7 @@ extension Repository {
         defer { endWriting() }
         if dryRun { try openShare(); me = try currentPlace() ?? me; try catalog.db.script("BEGIN IMMEDIATE") } else { try beginWriting(log: log, cancelled: cancelled) }
         defer { if dryRun { try? catalog.db.script("ROLLBACK") } }
+        report.problems = warnings
         // Only now that we have the lock: until then, it can be about another process.
         if !dryRun { home.setRunning(Running(process: getpid(), started: Date(), cleaning: true), config.name) }
         defer { if !dryRun { home.setRunning(nil, config.name) } }

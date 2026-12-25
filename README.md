@@ -63,7 +63,8 @@ Finder. Until then it protects against mistakes, but not against losing this Mac
 - Unchanged parts of large files are kept here as well, to make their new versions complete. That takes at most half of the
   limit; after that, such a version can only be restored with the drive.
 - The first backup needs the drive. So do `cleanup` and `verify`.
-- If another Mac changed the backup in the meantime, the versions made here are added to it.
+- If another Mac changed the backup in the meantime, the versions made here are added to it. If that is interrupted, they
+  stay on this Mac too, and the next backup with the drive goes on.
 
 ### Several computers
 

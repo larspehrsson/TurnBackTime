@@ -83,6 +83,7 @@ extension Repository {
     }
 
     public func summary() throws -> Summary {
+        putBackAfterCrash()
         let db = catalog.db, id = SQLValue.int(try shown()?.id ?? 0)
         let mine = "FROM versions v JOIN runs r ON r.id=v.created_run WHERE r.computer=?"
         return Summary(files: try db.number("SELECT count(*) \(mine) AND ended_run IS NULL AND kind<>2", [id]) ?? 0,

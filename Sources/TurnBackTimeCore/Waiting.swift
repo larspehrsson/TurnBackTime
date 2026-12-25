@@ -9,7 +9,8 @@ import Foundation
 //
 // If the backup on the share changed in the meantime, the locations are taken by something else.
 // Then the catalog is moved in with the waiting data, a new one is loaded from the share, and
-// the versions that were made here are added to that as new ones.
+// the versions that were made here are added to that as new ones. If that isn't finished, the
+// catalog is put back, and everything is as it was. The next backup with the drive starts again.
 
 /// Pieces that the share has already, kept here as well. Without them, a version made without
 /// the drive that changed only a part of a large file couldn't be restored without the drive.
@@ -51,12 +52,14 @@ extension Repository {
     var waitingFolder: String { home.folder(config.name) + "/waiting" }
     private var movedCatalog: String { waitingFolder + "/catalog" }
 
-    /// Whether the waiting data has its own catalog, and must be merged. With a base, moving it
-    /// was interrupted, and starts again.
+    /// Whether the waiting data has its own catalog, and is being merged. With a base, this Mac's
+    /// catalog is still complete itself.
     var isMoved: Bool { Disk.exists(movedCatalog) && ((try? catalog.base()) ?? nil) == nil }
 
     /// How much waits on this Mac to be copied to the drive.
-    public func waitingBytes() throws -> Int64 {
+    public func waitingBytes() throws -> Int64 { try waitingBytes(catalog) }
+
+    private func waitingBytes(_ catalog: Catalog) throws -> Int64 {
         guard let base = try catalog.base() else { return 0 }
         let head = try catalog.head()
         let files = (try? dataFiles(in: waitingFolder)) ?? [:]
@@ -66,6 +69,9 @@ extension Repository {
             return sum + max(0, (file.key == head.end.file ? head.end.offset : file.value) - from)
         }
     }
+
+    /// The same while it is being merged. Nil when it isn't, or when nothing waits.
+    func bytesToMerge() throws -> Int64? { isMoved ? try waitingBytes(Catalog(path: movedCatalog)) : nil }
 
     /// When the first of it was made.
     func waitingSince() throws -> Date? {
@@ -138,6 +144,28 @@ extension Repository {
         return result.reversed()
     }
 
+    /// Whether all that is in a commit still has its checksums. Copied with damage in it, a list
+    /// would stop every other computer.
+    private func isWhole(_ local: DataReader, from start: Location, to end: Location, cancelled: () -> Bool) throws -> Bool {
+        for number in start.file...end.file {
+            var place = Location(file: number, offset: number == start.file ? start.offset : DataFile.headerSize)
+            guard let size = try? number == end.file ? end.offset - Int64(Trailer.size) : local.size(of: number) else { return false }
+            while place.offset < size {
+                if cancelled() { throw Cancelled() }
+                let isGood = autoreleasepool {
+                    guard let h = (try? local.bytes(at: place, count: RecordHeader.size)).flatMap(RecordHeader.init),
+                        (try? local.record(at: place, expecting: h.type)) != nil else { return false }
+                    place.offset += Int64(RecordHeader.size) + h.storedLength
+                    return true
+                }
+                guard isGood else { return false }
+            }
+            guard place.offset == size else { return false }
+        }
+        let trailer = Location(file: end.file, offset: end.offset - Int64(Trailer.size))
+        return try Trailer(local.bytes(at: trailer, count: Trailer.size), repository: info.id, at: trailer.offset) != nil
+    }
+
     /// Copies everything that waits to the share. Interrupted at any point, it goes on after the
     /// last commit that was copied completely.
     func copyWaiting(log: (String) -> Void, cancelled: () -> Bool, progress: (Int64, Int64) -> Void) throws {
@@ -152,17 +180,21 @@ extension Repository {
         let newest = try newestCommit(share, files: files, after: base)
         guard same || (newest?.0.sequence ?? 0) > base.sequence else { throw mismatch }
         if !same, let (trailer, file) = newest { try check(trailer, in: file, share) }
+        func merge(_ why: String?) throws {
+            if let why { log(why) }
+            try moveWaitingAside()
+            try loadFromShare(log: log)
+        }
+        let damaged = "A part of what was waiting on this Mac is damaged. Adding what is still good to the backup"
         var commits: [Catalog.Head]
         do { commits = try waitingCommits(local, after: base) } catch {
+            // Files that are gone can still turn up, and then nothing is lost.
+            guard (error as? BackupError)?.code != nil else { return try merge(damaged) }
             throw BackupError("What was waiting on this Mac is damaged (\(error)). To go on with what is still good, run: turnback rebuild --backup \"\(config.name)\"")
         }
 
-        if tookOver && newest == nil {
-            // Its place can still be written to by the computer that we took over from.
-            try moveWaitingAside()
-            try transaction { try catalog.clear() }
-            return try loadFromShare(log: log)
-        }
+        // Its place can still be written to by the computer that we took over from.
+        if tookOver && newest == nil { return try merge(nil) }
         if let (trailer, file) = newest {
             // Ours, if we stopped after copying it but before writing that down.
             let location = Location(file: file, offset: trailer.commitOffset)
@@ -175,10 +207,7 @@ extension Repository {
                     try transaction { try catalog.setBase(base) }
                 }
             } else {
-                log("The backup changed in the meantime. Adding what was waiting on this Mac to it")
-                try moveWaitingAside()
-                try transaction { try catalog.clear() }
-                return try loadFromShare(log: log)
+                return try merge("The backup changed in the meantime. Adding what was waiting on this Mac to it")
             }
         }
 
@@ -190,6 +219,7 @@ extension Repository {
         }
         var done: Int64 = 0
         for commit in commits {
+            guard try isWhole(local, from: base.end, to: commit.end, cancelled: cancelled) else { return try merge(damaged) }
             try copy(from: base.end, to: commit.end) { bytes in
                 if cancelled() { throw Cancelled() }
                 done += bytes
@@ -275,30 +305,63 @@ extension Repository {
     func moveWaitingAside() throws {
         let temp = movedCatalog + ".tmp"
         unlink(temp)
-        unlink(movedCatalog)
+        dropMoved()
         try FileManager.default.createDirectory(atPath: waitingFolder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try catalog.db.run("VACUUM INTO ?", [.text(temp)])
+        try File(temp, O_RDWR).sync()  // soon this is the only one that has everything
         guard rename(temp, movedCatalog) == 0 else { throw BackupError.posix("Can't write", movedCatalog) }
+        Disk.syncDirectory(waitingFolder)
+    }
+
+    private func dropMoved() { for suffix in ["", "-wal", "-shm"] { unlink(movedCatalog + suffix) } }
+
+    /// Undoes a merge that wasn't finished: the versions made here can be seen and restored again, and
+    /// backups go on without the drive. What was merged already stays on the share, and is recognised
+    /// next time. Only with the lock of this Mac.
+    func putBack() throws {
+        guard Disk.exists(movedCatalog) else { return }
+        if try catalog.base() == nil {
+            let last = try catalog.db.number("SELECT max(id) FROM versions") ?? 0
+            try replaceCatalog(with: movedCatalog) {
+                guard try catalog.base() != nil else { throw BackupError("The catalog of what was waiting is damaged") }
+                // Older versions of TurnBackTime didn't write down which numbers they were going to use.
+                try catalog.setMeta("share_version", max(last, catalog.meta("share_version") ?? 0))
+            }
+        }
+        // The other one only goes when this one is safe, also if the power fails now.
+        if let log = try? File(home.catalogPath(config.name) + "-wal", O_RDWR) { try log.sync() }
+        dropMoved()
     }
 
     /// Adds the versions that were made without the drive to a backup that went on without them.
     /// What is there already is recognised, so this can be interrupted and done again.
     func mergeMoved(cancelled: () -> Bool) throws {
         let old = try Catalog(path: movedCatalog)
-        let since = SQLValue.int(try old.meta("share_run") ?? 0)
-        let local = DataReader(directory: waitingFolder, cipher: cipher)
-        var lost = 0, lastCommit = writer!.bytesWritten
+        let since = try old.meta("share_run") ?? 0
+        let local = DataReader(directory: waitingFolder, cipher: cipher), copies = WaitingCopies(waitingFolder)
+        var lost = 0, bare = 0, lastCommit = writer!.bytesWritten
+        // Never a number that this Mac has shown for another version.
+        var number = try max(old.meta("share_version") ?? 0, catalog.db.number("SELECT max(id) FROM versions") ?? 0, old.db.number("SELECT max(id) FROM versions") ?? 0)
+        // Written down first: if this stops, the share can have more of them than the catalog here knows.
+        try old.setMeta("share_version", number + (old.db.number("SELECT count(*) FROM versions WHERE created_run>?", [.int(since)]) ?? 0))
 
         var runs: [Int64: Int64] = [:]
-        let known = Dictionary(try catalog.runs().map { ($0.started, $0.id) }, uniquingKeysWith: { $1 })
-        for run in try old.runs(where: "id>?", [since]) {
-            if let id = known[run.started] { runs[run.id] = id; continue }
+        let known = Dictionary(try catalog.runs().map { ($0.started, $0) }, uniquingKeysWith: { $1 })
+        for run in try old.runs() {
             var new = run
-            new.id = (try catalog.db.number("SELECT max(id) FROM runs") ?? 0) + 1
-            new.computer = me.id
+            if let there = known[run.started] {
+                runs[run.id] = there.id
+                // Maybe only the first part of it was copied.
+                guard run.finished > there.finished else { continue }
+                (new.id, new.computer) = (there.id, there.computer)
+            } else {
+                guard run.id > since else { continue }
+                new.id = (try catalog.db.number("SELECT max(id) FROM runs") ?? 0) + 1
+                new.computer = me.id
+                runs[run.id] = new.id
+            }
             try catalog.put(new)
             try catalog.journal?(Entry(run: new))
-            runs[run.id] = new.id
         }
 
         let oldRoot = try old.computers().first { $0.id == me.id }?.root ?? 0
@@ -309,62 +372,89 @@ extension Repository {
             if let n = nodes[id] { return n }
             guard let (parent, name) = try old.db.query("SELECT parent, name FROM nodes WHERE id=?", [.int(id)], { ($0.int(0), $0.text(1)) }).first
             else { throw BackupError("The catalog of what was waiting is damaged") }
+            // Exactly this name: a network drive can have another file next to it, with é written in another way.
             guard let above = try node(parent, adding: adding),
-                let new = try catalog.child(of: above, named: name) ?? (adding ? catalog.addNode(parent: above, name: name) : nil) else { return nil }
+                let new = try catalog.db.number("SELECT id FROM nodes WHERE parent=? AND name=?", [.int(above), .text(name)])
+                    ?? (adding ? catalog.addNode(parent: above, name: name) : nil) else { return nil }
             nodes[id] = new
             return new
         }
-        /// The same version of the same file, if it is there. The other Mac can have made it too.
-        func same(_ v: VersionRow) throws -> VersionRow? {
-            guard let node = try node(v.node, adding: false) else { return nil }
-            let hashes = try v.chunks.map { try old.object($0).hash }
-            return try catalog.versions(where: "node=? AND kind=? AND size=? AND modified=?",
-                                        [.int(node), .int(Int64(v.kind.rawValue)), .int(v.size), .int(v.modified)])
-                .first { try $0.link == v.link && $0.chunks.map { try catalog.object($0).hash } == hashes }
+        /// The same version of the same file, if it is there. The same backup can have been made twice: the
+        /// other Mac can have made it too, or this one, and stopped before writing that down here.
+        /// Only what was there at that moment: something older with the same contents went away, and came back.
+        func same(_ v: VersionRow, _ created: Int64) throws -> VersionRow? {
+            guard let node = try node(v.node, adding: false),
+                let there = try catalog.versions(where: "node=?1 AND (created_run=?2 OR created_run<?2 AND (ended_run IS NULL OR ended_run>?2)) ORDER BY id DESC LIMIT 1", [.int(node), .int(created)]).first
+            else { return nil }
+            if there.createdRun == created { return there }
+            guard there.kind == v.kind, there.size == v.size, there.link == v.link else { return nil }
+            return try there.chunks.map { try catalog.object($0).hash } == v.chunks.map { try old.object($0).hash } ? there : nil
         }
         func object(_ id: Int64) throws -> Int64 {
             guard let o = try? old.object(id) else { throw Lost() }
             if let there = try catalog.objectID(hash: o.hash) { return there }
-            guard let r = try? local.record(at: o.location, expecting: .object), r.header.hash == o.hash else { throw Lost() }
-            return try catalog.addObject(hash: o.hash, at: writer!.append(r.header, r.payload), stored: o.stored, raw: o.raw)
+            if let r = try? local.record(at: o.location, expecting: .object), r.header.hash == o.hash {
+                return try catalog.addObject(hash: o.hash, at: writer!.append(r.header, r.payload), stored: o.stored, raw: o.raw)
+            }
+            // The share had it when that version was made, and lost it since.
+            guard let (header, payload) = (try? copies?.record(o.hash)) ?? nil, (try? cipher.unpack(header, payload)) != nil else { throw Lost() }
+            return try catalog.addObject(hash: o.hash, at: writer!.append(header, payload), stored: header.storedLength, raw: o.raw)
+        }
+        /// Ends what was there before this backup, also when it is a version that this Mac doesn't know.
+        func end(_ node: Int64, _ run: Int64) throws {
+            for v in try catalog.versions(where: "node=? AND ended_run IS NULL AND created_run<?", [.int(node), .int(run)]) { try catalog.end(version: v.id, run: run) }
         }
 
-        for v in try old.versions(where: "created_run<=? AND ended_run>?", [since, since]) {
-            if let run = runs[v.endedRun!], let there = try same(v), there.endedRun == nil { try catalog.end(version: there.id, run: run) }
+        // Only what was deleted. What was replaced is ended by the version that comes after it.
+        for v in try old.versions(where: "created_run<=? AND ended_run>? AND NOT EXISTS (SELECT 1 FROM versions n WHERE n.node=versions.node AND n.created_run=versions.ended_run)", [.int(since), .int(since)]) {
+            if let run = runs[v.endedRun!], let node = try node(v.node, adding: false) { try end(node, run) }
         }
-        for v in try old.versions(where: "created_run>? ORDER BY id", [since]) {
+        for v in try old.versions(where: "created_run>? ORDER BY id", [.int(since)]) {
             if cancelled() { throw Cancelled() }
             guard let created = runs[v.createdRun] else { continue }
-            let ended = v.endedRun.flatMap { runs[$0] }
-            if let there = try same(v) {
-                if let ended, there.endedRun == nil { try catalog.end(version: there.id, run: ended) }
+            var new = v
+            new.endedRun = v.endedRun.flatMap { runs[$0] }
+            if let there = try same(v, created) {
+                // Its dates and the like can have changed since.
+                (new.id, new.node, new.createdRun, new.chunks) = (there.id, there.node, there.createdRun, there.chunks)
+                new.endedRun = there.endedRun ?? new.endedRun
+                do { new.metadata = try v.metadata.map(object) } catch is Lost { (new.metadata, new.changed) = (there.metadata, there.changed) }
+                if new != there { try catalog.put(new) }
                 continue
             }
-            var new = v
             do {
+                // Couldn't be added earlier, when newer ones could. After those, it would look like the newest.
+                if let node = try node(v.node, adding: false),
+                    try catalog.db.number("SELECT 1 FROM versions WHERE node=? AND created_run>?", [.int(node), .int(created)]) != nil { throw Lost() }
                 new.chunks = try v.chunks.map(object)
-                new.metadata = try v.metadata.map(object)
             } catch is Lost {
+                if let node = try node(v.node, adding: false) { try end(node, created) }
                 lost += 1
                 continue
             }
-            new.id = 0
+            do { new.metadata = try v.metadata.map(object) } catch is Lost {
+                // The contents are still good. With this, the next backup reads the file again.
+                (new.metadata, new.changed) = (nil, 0)
+                bare += 1
+            }
+            number += 1
+            new.id = number
             new.node = try node(v.node, adding: true)!
             new.createdRun = created
-            new.endedRun = ended
-            if ended == nil {
-                for current in try catalog.versions(where: "node=? AND ended_run IS NULL", [.int(new.node)]) { try catalog.end(version: current.id, run: created) }
-            }
+            try end(new.node, created)
             try catalog.put(new)
             if writer!.bytesWritten - lastCommit >= commitBytes {
                 try commit(run: nil)
                 lastCommit = writer!.bytesWritten
             }
         }
+        try catalog.setMeta("share_version", number)  // what couldn't be added had a number as well
         try commit(run: nil)
         if failAfterMerging { throw BackupError("Simulated crash") }
         old.db.close()
+        dropMoved()  // first, because without the rest it is worth nothing
         try removeWaiting()
+        if bare > 0 { warnings.append("\(bare.formatted()) \(bare == 1 ? "version that was made without the drive was added without its" : "versions that were made without the drive were added without their") attributes, because those are damaged") }
         if lost > 0 { warnings.append("\(lost.formatted()) \(lost == 1 ? "version that was" : "versions that were") made without the drive couldn't be added to the backup, because part of the data is gone") }
     }
 }

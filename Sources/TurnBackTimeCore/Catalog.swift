@@ -238,6 +238,8 @@ final class Catalog {
     @discardableResult
     func put(_ version: VersionRow) throws -> Int64 {
         var v = version
+        // After something that wasn't finished, not a number that the share can have used.
+        if v.id == 0, let last = try meta("share_version") { v.id = max(last, try db.number("SELECT max(id) FROM versions") ?? 0) + 1 }
         try db.run("INSERT OR REPLACE INTO versions(\(Self.versionColumns)) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [
             v.id == 0 ? .null : .int(v.id), .int(v.node), .int(v.createdRun), .optional(v.endedRun),
             .int(Int64(v.kind.rawValue)), .int(v.size), .int(v.modified), .int(v.changed), .int(v.born),

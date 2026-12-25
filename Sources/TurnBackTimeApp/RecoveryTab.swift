@@ -57,12 +57,19 @@ struct RecoveryTab: View {
             search = ""
         }
         .onChange(of: backup.viewing) { moment = .everything; selected = [] }
+        .onChange(of: Dictionary(backup.browsedRuns.map { ($0.id, $0.started) }, uniquingKeysWith: { $1 })) { old, new in moment = Self.find(moment, old, in: new) }
         .onAppear { backup.checkDrive() }
         .sheet(item: $backup.showing, onDismiss: {
             guard let message = problem else { return }
             problem = nil
             DispatchQueue.main.async { backup.message = message }  // it is still closing
         }) { VersionsSheet(backup: backup, path: $0.path, problem: $problem) }
+    }
+
+    /// A backup made without the drive can get another number when it is copied, and another one the number that it had.
+    static func find(_ moment: Moment, _ old: [Int64: Date], in new: [Int64: Date]) -> Moment {
+        guard case .run(let id) = moment else { return moment }
+        return new.first { $0.value == old[id] }.map { .run($0.key) } ?? .everything
     }
 
     private func title(_ moment: Moment) -> String {
@@ -145,10 +152,11 @@ struct VersionsSheet: View {
         .padding(18)
         .frame(width: 720, height: 440)
         .onAppear {
-            versions = (try? backup.browsed.versions(of: path)) ?? []
+            load()
             selected = versions.first?.id
             backup.checkDrive()
         }
+        .onChange(of: backup.generation) { load() }
         .onChange(of: backup.message?.id) {
             // The window behind this one can only show it when this one is gone.
             guard let message = backup.message, backup.showing != nil else { return }
@@ -160,6 +168,17 @@ struct VersionsSheet: View {
             // Start with one that can be recovered now.
             if away == true, !canRecover, let first = versions.first(where: \.isOnThisMac) { selected = first.id }
         }
+    }
+
+    private func load() {
+        let before = versions.first { $0.id == selected }
+        versions = (try? backup.browsed.versions(of: path)) ?? []
+        selected = before.flatMap { Self.find($0, in: versions) }
+    }
+
+    /// What was made without the drive can get another number when it is copied. A file has one version from a backup at most.
+    static func find(_ old: VersionInfo, in new: [VersionInfo]) -> Int64? {
+        new.first { $0.backedUp == old.backedUp }?.id
     }
 
     private var isAway: Bool { backup.isAway == true }
