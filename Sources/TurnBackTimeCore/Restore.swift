@@ -9,7 +9,7 @@ public struct RestoreReport {
     public var failures: [String] = []
     /// The contents were restored, but not every detail about them.
     public var notes: [String] = []
-    /// Which backup it is from, when a time was given.
+    /// Which backup it is from. Nil for the newest version.
     public var backup: Date?
 }
 
@@ -20,6 +20,53 @@ public final class Restore {
         /// By the last backup before this.
         case at(Date)
         case run(Int64)
+    }
+
+    public struct Item {
+        public var path: String
+        public var selection: Selection
+        public init(path: String, selection: Selection) { (self.path, self.selection) = (path, selection) }
+    }
+
+    /// Restores several files and folders to the same place, or each to where it was. This gets a line in
+    /// the log, also when it fails, unless it is only a copy to look at.
+    public static func run(_ repo: Repository, _ items: [Item], to folder: String? = nil, overwrite: Bool = false, isLogged: Bool = true,
+                           progress: @escaping (RestoreReport) -> Void = { _ in }) throws -> RestoreReport {
+        var total = RestoreReport(), activity = Activity(started: Date(), finished: Date()), entry = Activity.Restored(paths: items.map(\.path))
+        (entry.folder, entry.overwrite) = (folder, overwrite)
+        if repo.viewing != nil, let owner = try? repo.shown(), owner.id != (try? repo.currentPlace())?.id { entry.computer = owner.name }
+        func log(_ error: Error?) {
+            guard isLogged else { return }
+            activity.finished = Date()
+            activity.error = error.map { "\($0)" }
+            activity.warnings = total.failures + total.notes
+            activity.restored = entry
+            repo.home.add(activity, to: repo.config.name)
+        }
+        do {
+            for (i, item) in items.enumerated() {
+                let r = try run(repo, path: item.path, selection: item.selection, to: folder, overwrite: overwrite) { now in
+                    // Only the numbers: keeping the lists would copy them again for every file.
+                    (entry.files, entry.bytes) = (total.restored + now.restored, total.bytes + now.bytes)
+                    (entry.skipped, entry.failed) = (total.skipped.count + now.skipped.count, total.failures.count + now.failures.count)
+                    var sum = now
+                    (sum.restored, sum.bytes) = (entry.files, entry.bytes)
+                    progress(sum)
+                }
+                total.restored += r.restored
+                total.bytes += r.bytes
+                total.skipped += r.skipped
+                total.failures += r.failures
+                total.notes += r.notes
+                total.backup = i == 0 || total.backup == r.backup ? r.backup : nil
+            }
+        } catch {
+            if !(error is PasswordNeeded) { log(error) }  // the same again follows, with the password
+            throw error
+        }
+        (entry.files, entry.bytes, entry.skipped, entry.failed, entry.backup) = (total.restored, total.bytes, total.skipped.count, total.failures.count, total.backup)
+        log(nil)
+        return total
     }
 
     /// The end of the second, minute or day that somebody typed: the times that are shown leave out
@@ -52,7 +99,7 @@ public final class Restore {
     }
 
     /// Restores a file, or a folder with everything in it. Without `folder`, it goes back to
-    /// where it came from. Existing files are only replaced when `overwrite` is set.
+    /// where it came from. Existing files are only replaced when `overwrite` is set. Not in the log.
     public static func run(_ repo: Repository, path: String, selection: Selection = .latest, to folder: String? = nil,
                            overwrite: Bool = false, progress: @escaping (RestoreReport) -> Void = { _ in }) throws -> RestoreReport {
         let r = Restore(repo, overwrite: overwrite, progress: progress), reading = repo.keepFromCleanup()
@@ -71,6 +118,7 @@ public final class Restore {
             guard let v = try r.catalog.versions(where: "id=? AND node=? AND kind<>2", [.int(id), .int(node)]).first
             else { throw BackupError("\(path) has no version \(id)") }
             version = v
+            r.report.backup = try r.catalog.runs(where: "id=?", [.int(v.createdRun)]).first?.finished
         case .at(let date):
             guard let last = try r.catalog.runs(where: "finished<? AND computer=?", [.text(String(date.timeIntervalSince1970)), .int(repo.shown()?.id ?? 0)]).last
             else { throw BackupError("There is no backup from before \(date.formatted())") }
@@ -80,6 +128,7 @@ public final class Restore {
             if version == nil, try r.hasVersions(node) { throw BackupError("\(path) didn't exist in the backup of \(last.finished.formatted())") }
         case .run(let id):
             r.run = id
+            r.report.backup = try r.catalog.runs(where: "id=?", [.int(id)]).first?.finished
             version = try r.visible(node)
             if version == nil, try r.hasVersions(node) { throw BackupError("\(path) isn't in that backup") }
         case .latest:

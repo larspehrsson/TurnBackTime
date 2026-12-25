@@ -1,14 +1,14 @@
 import SwiftUI
 import TurnBackTimeCore
 
-/// One line for every backup and cleanup, newest first. A click shows what it did.
+/// One line for every backup, cleanup and restore, newest first. A click shows what it did.
 struct LogTab: View {
     @ObservedObject var backup: BackupModel
     @State var open: Set<LogEntry.ID> = []
 
     var body: some View {
         if backup.log.isEmpty {
-            ContentUnavailableView("Nothing in the Log Yet", systemImage: "list.bullet", description: Text("Every backup and cleanup gets a line here, with what it did."))
+            ContentUnavailableView("Nothing in the Log Yet", systemImage: "list.bullet", description: Text("Every backup, cleanup and restore gets a line here, with what it did."))
         } else {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
@@ -43,6 +43,7 @@ struct LogEntry: Identifiable {
     var summary: String {
         let a = activity
         if let c = a.cleanup { return Self.describe(c, a) }
+        if let r = a.restored { return Self.describe(r, a) }
         if a.cause == .unreachable { return "No connection to the drive" }
         if a.cause == .busy { return "Waiting for another computer" }
         if !a.cancelled, let error = a.error { return error.split(separator: "\n").first.map(String.init) ?? "Failed" }
@@ -63,6 +64,19 @@ struct LogEntry: Identifiable {
         var parts = [c.versions == 0 ? "Cleaned up, no old versions to delete" : "Cleaned up, \(Format.count(Int(c.versions), "old version")) deleted"]
         if c.freed > 0 { parts.append("\(Format.size(c.freed)) freed") }
         if !a.warnings.isEmpty { parts.append(Format.count(a.warnings.count, "warning")) }
+        return parts.joined(separator: ", ")
+    }
+
+    private static func describe(_ r: Activity.Restored, _ a: Activity) -> String {
+        let what = r.items == 1 ? "“\((r.paths.first.map { $0 as NSString } ?? "").lastPathComponent)”" : Format.count(r.items, "item")
+        if let error = a.error { return "Restoring \(what) failed: \(error.split(separator: "\n").first ?? "")" }
+        var parts: [String]
+        if r.files == 0, r.skipped + r.failed > 0 { parts = ["Nothing restored of \(what)"] } else {
+            parts = ["Restored \(what)"]
+            if r.items != 1 || r.files != 1 { parts.append(Format.count(r.files, "file")) }
+        }
+        if r.skipped > 0 { parts.append("\(r.skipped.formatted()) already there") }
+        if r.failed > 0 { parts.append("\(r.failed.formatted()) failed") } else if !a.warnings.isEmpty { parts.append(Format.count(a.warnings.count, "warning")) }
         return parts.joined(separator: ", ")
     }
 
@@ -106,7 +120,8 @@ private struct LogRow: View {
                     StatusIcon(activity: entry.activity).frame(width: 20)
                     Text(Format.time(entry.activity.finished)).monospacedDigit().foregroundStyle(.secondary).frame(minWidth: 42, alignment: .leading)
                     Text(entry.summary).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                    if entry.activity.cleanup != nil {
+                    if entry.activity.cleanup != nil || entry.activity.restored != nil {
+                        if let r = entry.activity.restored, r.bytes > 0 { Text(Format.size(r.bytes)).monospacedDigit().foregroundStyle(.secondary).fixedSize() }
                         Text(Format.duration(entry.duration)).monospacedDigit().foregroundStyle(.secondary).fixedSize().frame(minWidth: 95, alignment: .trailing)
                     } else if let r = entry.activity.run {
                         if r.bytesStored > 0 { Text(Format.compressed(r.bytesRead, to: r.bytesStored)).monospacedDigit().foregroundStyle(.secondary).fixedSize() }
@@ -124,7 +139,7 @@ private struct LogRow: View {
     }
 }
 
-private struct LogDetails: View {
+struct LogDetails: View {
     @ObservedObject var backup: BackupModel
     var entry: LogEntry
     @State private var showsFiles = false
@@ -134,6 +149,17 @@ private struct LogDetails: View {
         VStack(alignment: .leading, spacing: 10) {
             if let error = a.error, !a.cancelled { Text(error).textSelection(.enabled) }
             if a.cleanup != nil, a.error == nil { Text("This deleted what no longer has to be kept by the settings under Cleanup, and made room in data files that were mostly unused.").foregroundStyle(.secondary) }
+            if let r = a.restored {
+                Text(r.paths.map(OverviewTab.short).joined(separator: "\n") + (r.items > r.paths.count ? "\nAnd \((r.items - r.paths.count).formatted()) more." : "")).textSelection(.enabled)
+                if a.error == nil || r.files > 0 {
+                    Text(Self.describe(r)).foregroundStyle(.secondary).textSelection(.enabled)
+                    Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 5) {
+                        row("Restored files", r.files.formatted(), "Size", Format.size(r.bytes))
+                        row("Left alone", r.skipped.formatted(), "Duration", Format.duration(entry.duration))
+                    }
+                    .help("Files that were there already are left alone, unless you choose to replace them.")
+                }
+            }
             if let r = a.run {
                 Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 5) {
                     row("New files", a.count(.new).formatted(), "Read", Format.size(r.bytesRead))
@@ -171,7 +197,14 @@ private struct LogDetails: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var notAllowed: [String] { Backup.notAllowed(in: entry.activity.warnings, backup.config) }
+    /// Which state it was, whose, and where it went.
+    static func describe(_ r: Activity.Restored) -> String {
+        (r.backup.map { "From the backup of \(Format.dateInText($0))" } ?? "The newest version in the backup")
+            + (r.computer.map { ", of “\($0)”" } ?? "") + (r.folder.map { ", restored to \(OverviewTab.short($0))" } ?? ", restored to where it was")
+            + (r.overwrite ? ". This replaced files that were there." : ".")
+    }
+
+    private var notAllowed: [String] { entry.activity.restored != nil ? [] : Backup.notAllowed(in: entry.activity.warnings, backup.config) }
 
     private func row(_ a: String, _ aValue: String, _ b: String, _ bValue: String) -> some View {
         GridRow {

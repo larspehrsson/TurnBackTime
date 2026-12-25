@@ -259,7 +259,7 @@ struct RestoreCommand: ParsableCommand {
         let selection: Restore.Selection = version.map { .version($0) } ?? at.flatMap(Restore.time).map { .at($0) } ?? .latest
         let repo = try whose.apply(backup.open())
         let r = try unlocking(repo) {
-            try Restore.run(repo, path: fullPath(path), selection: selection, to: folder.map(fullPath), overwrite: overwrite) {
+            try Restore.run(repo, [.init(path: fullPath(path), selection: selection)], to: folder.map(fullPath), overwrite: overwrite) {
                 line.show("\(count($0.restored, "file")) restored, \(steadySize($0.bytes))")
             }
         }

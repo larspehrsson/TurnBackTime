@@ -1,6 +1,6 @@
 import Foundation
 
-/// One attempt at a backup, or at a cleanup.
+/// One attempt at a backup, a cleanup or a restore.
 public struct Activity: Codable {
     public var started: Date
     public var finished: Date
@@ -21,11 +21,34 @@ public struct Activity: Codable {
     public var renamedFiles: Int?
     /// Only there when it was a cleanup.
     public var cleanup: Cleanup?
+    /// Only there when it was a restore.
+    public var restored: Restored?
 
     public struct Cleanup: Codable, Equatable {
         public var versions: Int64 = 0
         public var freed: Int64 = 0
         public init(versions: Int64 = 0, freed: Int64 = 0) { (self.versions, self.freed) = (versions, freed) }
+    }
+
+    public struct Restored: Codable, Equatable {
+        /// What was chosen, as full paths. Only the first of them when there are many.
+        public var paths: [String]
+        public var items: Int
+        /// Nil when it went back to where it was.
+        public var folder: String?
+        /// Whether that replaced files that were there.
+        public var overwrite = false
+        /// Which backup it is from. Nil for the newest version.
+        public var backup: Date?
+        /// Whose files they are, when that is another computer.
+        public var computer: String?
+        public var files = 0
+        public var bytes: Int64 = 0
+        /// Left alone, because they were there already.
+        public var skipped = 0
+        public var failed = 0
+
+        public init(paths: [String]) { (self.paths, items) = (Array(paths.prefix(Activity.mostPaths)), paths.count) }
     }
 
     public enum Cause: String, Codable {
@@ -87,6 +110,7 @@ extension Home {
     private func activityPath(_ name: String) -> String { folder(name) + "/activity.jsonl" }
     /// Apart from the backups, so that nothing takes a cleanup for a backup that went well.
     private func cleanupPath(_ name: String) -> String { folder(name) + "/cleanups.jsonl" }
+    private func restorePath(_ name: String) -> String { folder(name) + "/restores.jsonl" }
 
     /// Not being able to write the log is no reason for a backup to fail.
     func add(_ activity: Activity, to name: String) {
@@ -94,7 +118,7 @@ extension Home {
         a.warnings = Array(a.warnings.prefix(Activity.mostWarnings))
         guard var line = try? JSON.encoder().encode(a) else { return }
         line.append(10)
-        let path = a.cleanup == nil ? activityPath(name) : cleanupPath(name)
+        let path = a.restored != nil ? restorePath(name) : a.cleanup != nil ? cleanupPath(name) : activityPath(name)
         guard let file = openLog(path) else { return }
         defer { withExtendedLifetime(file) {} }  // it has the lock
         try? file.write(line)
@@ -141,15 +165,20 @@ extension Home {
 
     func activities(_ name: String) -> [Activity] { read(activityPath(name)) }
     func cleanups(_ name: String) -> [Activity] { read(cleanupPath(name)) }
+    func restores(_ name: String) -> [Activity] { read(restorePath(name)) }
 
     private func read(_ path: String) -> [Activity] {
         let data = FileManager.default.contents(atPath: path) ?? Data()
         return data.split(separator: 10).compactMap { try? JSON.decoder().decode(Activity.self, from: Data($0)) }
     }
 
-    /// Changes whenever something is added to the log.
-    public func activityStamp(_ name: String) -> Int64 {
-        [activityPath(name), cleanupPath(name)].reduce(0) { sum, path in
+    /// Changes whenever a backup or cleanup is added to the log.
+    public func activityStamp(_ name: String) -> Int64 { stamp([activityPath(name), cleanupPath(name)]) }
+    /// The same for a restore, which changes nothing in the backup.
+    public func restoreStamp(_ name: String) -> Int64 { stamp([restorePath(name)]) }
+
+    private func stamp(_ paths: [String]) -> Int64 {
+        paths.reduce(0) { sum, path in
             var s = stat()
             // Not only the size: a line can take the place of an older one.
             return stat(path, &s) == 0 ? sum &+ s.st_size &+ s.modified : sum
@@ -169,9 +198,9 @@ extension Repository {
         return Array(all.sorted { $0.started > $1.started }.prefix(limit))
     }
 
-    /// The same, with the cleanups.
+    /// The same, with the cleanups and restores.
     public func log(limit: Int = 200) throws -> [Activity] {
-        Array((try activity(limit: limit) + home.cleanups(config.name)).sorted { $0.started > $1.started }.prefix(limit))
+        Array((try activity(limit: limit) + home.cleanups(config.name) + home.restores(config.name)).sorted { $0.started > $1.started }.prefix(limit))
     }
 
     public func completeRuns() throws -> [RunInfo] {

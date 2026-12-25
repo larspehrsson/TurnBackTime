@@ -229,6 +229,7 @@ final class BackupModel: ObservableObject, Identifiable {
     private var elsewhere: Running?
     var canStop: Bool { if case .backup = work { true } else { isElsewhere } }
     private var stamp: Int64 = 0
+    private var restoreStamp: Int64 = 0
     var isEncrypted: Bool { repo.isEncrypted }
     var lastSuccess: Activity? { activity.first { $0.error == nil } }
 
@@ -273,7 +274,7 @@ final class BackupModel: ObservableObject, Identifiable {
             stopping = false
             refresh()
             backUpAgain()
-        } else if home.activityStamp(name) != stamp { refresh() }
+        } else if home.activityStamp(name) != stamp { refresh() } else if home.restoreStamp(name) != restoreStamp { readLog() }
     }
 
     /// Looks for the drive, which can take a while when it isn't there. What was known stays
@@ -364,7 +365,7 @@ final class BackupModel: ObservableObject, Identifiable {
         stamp = home.activityStamp(name)
         summary = try? repo.summary()  // first, see `putBackAfterCrash`
         activity = (try? repo.activity()) ?? []
-        log = (try? repo.log()) ?? []
+        readLog()
         runs = (try? repo.completeRuns()) ?? []
         others = (try? repo.others()) ?? []
         noPlace = (try? repo.noPlace())??.description
@@ -375,6 +376,11 @@ final class BackupModel: ObservableObject, Identifiable {
         browse()
         generation += 1
         if whyOld != nil { lookForNew() }  // a backup can have solved that
+    }
+
+    private func readLog() {
+        restoreStamp = home.restoreStamp(name)
+        log = (try? repo.log()) ?? []
     }
 
     func save(_ new: BackupConfig) throws {
@@ -402,7 +408,7 @@ final class BackupModel: ObservableObject, Identifiable {
             DispatchQueue.main.async {
                 self.work = nil
                 // Taking something out of the backup doesn't change what is in it.
-                if case .restore = initial {} else { self.refresh() }
+                if case .restore = initial { self.readLog() } else { self.refresh() }
                 switch result {
                 case .success(let value): then(value)
                 case .failure(is Cancelled): break
@@ -458,10 +464,7 @@ final class BackupModel: ObservableObject, Identifiable {
         if let elsewhere { elsewhere.stop() } else { stop.value = true }
     }
 
-    struct Request {
-        var path: String
-        var selection: Restore.Selection
-    }
+    typealias Request = Restore.Item
 
     /// Asks where to restore to when `elsewhere` is set, and what to do with files that are in the way.
     func restore(_ requests: [Request], elsewhere: Bool) {
@@ -499,26 +502,10 @@ final class BackupModel: ObservableObject, Identifiable {
         }
     }
 
-    private func run(_ requests: [Request], to folder: String?, overwrite: Bool, then: @escaping (RestoreReport) -> Void) {
+    private func run(_ requests: [Request], to folder: String?, overwrite: Bool, isLogged: Bool = true, then: @escaping (RestoreReport) -> Void) {
         let limit = Throttle()
         perform(.restore(RestoreReport()), "The restore didn't finish", { repo in
-            var total = RestoreReport()
-            for r in requests {
-                let before = total
-                let report = try Restore.run(repo, path: r.path, selection: r.selection, to: folder, overwrite: overwrite) { now in
-                    guard limit.ready() else { return }
-                    var sum = before
-                    sum.restored += now.restored
-                    sum.bytes += now.bytes
-                    self.show(.restore(sum))
-                }
-                total.restored += report.restored
-                total.bytes += report.bytes
-                total.skipped += report.skipped
-                total.failures += report.failures
-                total.notes += report.notes
-            }
-            return total
+            try Restore.run(repo, requests, to: folder, overwrite: overwrite, isLogged: isLogged) { if limit.ready() { self.show(.restore($0)) } }
         }, then: then)
     }
 
@@ -578,7 +565,7 @@ final class BackupModel: ObservableObject, Identifiable {
     private func withCopy(of path: String, version: Int64, in name: String, _ title: String, then: @escaping (String) -> Void) {
         let folder = Self.copies + "/" + UUID().uuidString + "/" + name
         try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        run([Request(path: path, selection: .version(version))], to: folder, overwrite: false) { report in
+        run([Request(path: path, selection: .version(version))], to: folder, overwrite: false, isLogged: false) { report in
             let copy = folder + "/" + (path as NSString).lastPathComponent
             guard report.restored == 1 else { return self.message = Message(title: title, text: report.failures.joined(separator: "\n")) }
             if let target = try? FileManager.default.destinationOfSymbolicLink(atPath: copy) {

@@ -950,6 +950,19 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(cleaned(12, 3_000_000), "Cleaned up, 12 old versions deleted, \(Format.size(3_000_000)) freed")
         XCTAssertEqual(cleaned(0, 0) { $0.error = "It broke\nbadly" }, "Cleanup failed: It broke")
         XCTAssertEqual(cleaned(0, 0) { ($0.error, $0.cancelled) = ("Stopped", true) }, "Cleanup stopped, nothing was deleted")
+        func restored(_ paths: [String], _ files: Int, _ change: (inout Activity) -> Void = { _ in }) -> String {
+            LogDay.days([entry(0) { ($0.run, $0.restored) = (nil, .init(paths: paths)); $0.restored!.files = files; change(&$0) }])[0].entries[0].summary
+        }
+        XCTAssertEqual(restored(["/x/letter.txt"], 1), "Restored “letter.txt”")
+        XCTAssertEqual(restored(["/x/Letters"], 1234) { $0.restored!.skipped = 3 }, "Restored “Letters”, \(1234.formatted()) files, 3 already there")
+        XCTAssertEqual(restored(["/x/a", "/x/b"], 1) { $0.warnings = ["a"] }, "Restored 2 items, 1 file, 1 warning")
+        XCTAssertEqual(restored(["/x/a"], 0) { $0.restored!.skipped = 1 }, "Nothing restored of “a”, 1 already there")
+        XCTAssertEqual(restored(["/x/a"], 5) { $0.restored!.failed = 2; $0.warnings = ["a", "b", "c"] }, "Restored “a”, 5 files, 2 failed")
+        XCTAssertEqual(restored(["/x/a"], 5) { $0.error = "It broke\nbadly" }, "Restoring “a” failed: It broke")
+        var what = Activity.Restored(paths: ["/x/a"])
+        XCTAssertEqual(LogDetails.describe(what), "The newest version in the backup, restored to where it was.")
+        (what.backup, what.computer, what.folder, what.overwrite) = (Date(), "Mac mini", NSHomeDirectory() + "/Desktop", true)
+        XCTAssertEqual(LogDetails.describe(what), "From the backup of \(Format.dateInText(what.backup!)), of “Mac mini”, restored to ~/Desktop. This replaced files that were there.")
         let ids = days.flatMap(\.entries).map(\.id)
         XCTAssertEqual(Set(ids.map(AnyHashable.init) + days.map { AnyHashable($0.id) }).count, all.count + days.count, "days and lines too")
         // A new line on top changes nothing about the others.
@@ -976,6 +989,40 @@ final class AppTests: XCTestCase {
         XCTAssertNotNil(model.log.first?.cleanup)
         XCTAssertEqual(model.activity.count, backups)
         XCTAssertEqual(model.lastSuccess?.finished, last)
+    }
+
+    /// A restore is in the log at once, also one by another process. Nothing else is read again for it.
+    @MainActor func testRestoreInTheLog() throws {
+        let model = try makeBackup(), lines = model.log.count, generation = model.generation, last = try XCTUnwrap(model.lastSuccess).finished
+        let path = source + "/folder/file.txt"
+        try FileManager.default.removeItem(atPath: path)
+        model.restore([.init(path: path, selection: .latest)], elsewhere: false)
+        wait("restored") { model.message != nil }
+        XCTAssertEqual(model.log.count, lines + 1)
+        XCTAssertEqual(model.log.first.map { LogDay.days([$0])[0].entries[0].summary }, "Restored “file.txt”")
+
+        _ = try Restore.run(Repository(model.config, home: model.home), [.init(path: source, selection: .latest)], to: root + "/there")
+        model.checkElsewhere()
+        XCTAssertEqual(model.log.count, lines + 2)
+        XCTAssertEqual(model.log.first?.restored?.folder, root + "/there")
+
+        // To compare, a copy is enough.
+        let version = try XCTUnwrap(model.repo.versions(of: path).last)
+        model.message = nil
+        model.compare(path, version: version, with: .at("/usr/bin/true"))
+        wait("compared") { !model.isBusy }
+        XCTAssertNil(model.message?.text)
+        model.checkElsewhere()
+        XCTAssertEqual(model.log.count, lines + 2)
+        XCTAssertEqual(model.generation, generation)
+        XCTAssertEqual(model.lastSuccess?.finished, last)
+
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = NSHostingView(rootView: LogTab(backup: model, open: Set(LogDay.days(model.log).flatMap(\.entries).map(\.id))))
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.contentView?.display()
     }
 
     /// One on a schedule runs in another process. The app shows it, and can stop it.

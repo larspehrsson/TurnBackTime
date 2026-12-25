@@ -33,7 +33,8 @@ under Cleanup. It then deletes what no longer has to be kept by the settings the
 are only on this Mac, it waits: the old versions may be all there is. Nothing is cleaned up either while the clock of this
 Mac is more than a day ahead of the drive's, because then versions look older than they are.
 
-The Log tab has a line for every backup and cleanup. Click one to see what it did.
+The Log tab has a line for every backup, cleanup and restore. Click one to see what it did. For a restore, that is what was
+restored, from which backup, and where it went. Opening or comparing an old version isn't one.
 
 ![The Log tab, with one of the backups opened](docs/log.png)
 

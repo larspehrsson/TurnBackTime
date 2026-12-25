@@ -70,6 +70,24 @@ final class SharingTests: XCTestCase {
         try s.dataFiles().reduce(0) { try $0 + Disk.status(s.destination + "/" + $1).st_size }
     }
 
+    /// The log is about what happened on this Mac, and says whose files they were.
+    func testRestoreOfAnotherComputerInTheLog() throws {
+        let s = try Sandbox(), a = try Machine("a", s), b = try Machine("b", s)
+        try a.write("f", "from a")
+        try a.create()
+        try a.backup()
+        try b.write("g", "from b")
+        try b.join()
+        try b.backup()
+        for name in ["a", "b"] {
+            let repo = try b.open()
+            repo.viewing = try XCTUnwrap(repo.computers().first { $0.name == name }).id
+            _ = try Restore.run(repo, [.init(path: name == "a" ? a.source : b.source, selection: .latest)], to: s.root + "/there")
+        }
+        XCTAssertEqual(b.home.restores("Test").map(\.restored?.computer), ["a", nil])
+        XCTAssertEqual(a.home.restores("Test").count, 0)
+    }
+
     /// A computer that did nothing since another one cleaned up still finds everything.
     func testReadingAfterACleanupElsewhere() throws {
         for rounds in [1, 5] {  // with its own last commit still there, and gone

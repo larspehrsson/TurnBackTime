@@ -209,6 +209,73 @@ final class BackupTests: XCTestCase {
         XCTAssertEqual(try Disk.list(s.source), ["a", "b"], "no temporary files left")
     }
 
+    /// Every restore gets one line, with what it did. It is never taken for a backup.
+    func testRestoresInTheLog() throws {
+        let s = try Sandbox()
+        try s.write("a", "old")
+        try s.write("d/b", "bbb")
+        _ = try s.create()
+        try s.backup()
+        try s.write("a", "newer")
+        try s.backup()
+        let backups = s.home.activities("Test"), stamp = s.home.activityStamp("Test"), nothing = s.home.restoreStamp("Test")
+        let first = try XCTUnwrap(try s.open().completeRuns().last), a = s.source + "/a", d = s.source + "/d"
+        func last() throws -> Activity { try XCTUnwrap(s.home.restores("Test").last) }
+
+        // Several things to another folder.
+        let there = s.root + "/there"
+        XCTAssertEqual(try Restore.run(s.open(), [.init(path: a, selection: .run(first.id)), .init(path: d, selection: .run(first.id))], to: there).restored, 2)
+        XCTAssertNotEqual(s.home.restoreStamp("Test"), nothing, "or the app wouldn't show it")
+        var expected = Activity.Restored(paths: [a, d])
+        (expected.folder, expected.files, expected.bytes) = (there, 2, 6)
+        expected.backup = first.finished
+        XCTAssertEqual(try last().restored, expected)
+        XCTAssertNil(try last().error)
+        XCTAssertGreaterThanOrEqual(try last().finished, try last().started)
+
+        // Where it was, over a file that is there or not.
+        try s.delete("d")
+        for overwrite in [false, true] {
+            _ = try Restore.run(s.open(), [.init(path: s.source, selection: .latest)], overwrite: overwrite)
+            expected = .init(paths: [s.source])
+            (expected.overwrite, expected.files, expected.bytes, expected.skipped) = overwrite ? (true, 2, 8, 0) : (false, 1, 3, 1)
+            XCTAssertEqual(try last().restored, expected)
+        }
+        // A version says which backup it is from.
+        let version = try XCTUnwrap(try s.open().versions(of: a).last)
+        XCTAssertEqual(try Restore.run(s.open(), [.init(path: a, selection: .version(version.id))], overwrite: true).backup, version.backedUp)
+        XCTAssertEqual(try last().restored?.backup, version.backedUp)
+
+        // One that can't be put back, and one that fails halfway.
+        try s.delete("d")
+        try s.write("d", "in the way")
+        _ = try Restore.run(s.open(), [.init(path: s.source, selection: .latest)])
+        XCTAssertEqual(try last().restored?.failed, 1)
+        XCTAssertEqual(try last().warnings.count, 1)
+        XCTAssertThrowsError(try Restore.run(s.open(), [.init(path: a, selection: .latest), .init(path: s.source + "/never", selection: .latest)], to: s.root + "/half"))
+        XCTAssertEqual(try last().restored?.files, 1)
+        XCTAssertNotNil(try last().error)
+
+        // Many have only the first ones by name.
+        _ = try Restore.run(s.open(), (0..<80).map { _ in .init(path: a, selection: .latest) }, to: s.root + "/many")
+        XCTAssertEqual(try last().restored?.items, 80)
+        XCTAssertEqual(try last().restored?.paths.count, Activity.mostPaths)
+        XCTAssertEqual(try last().restored?.skipped, 79)
+
+        // Neither a copy to look at, nor a try without the password.
+        let count = s.home.restores("Test").count
+        XCTAssertEqual(count, 7)
+        _ = try Restore.run(s.open(), [.init(path: a, selection: .latest)], to: s.root + "/copy", isLogged: false)
+        try FileManager.default.removeItem(atPath: s.home.path + "/keys")
+        XCTAssertThrowsError(try Restore.run(s.open(), [.init(path: a, selection: .latest)], to: s.root + "/locked")) { XCTAssertTrue($0 is PasswordNeeded, "\($0)") }
+        XCTAssertEqual(s.home.restores("Test").count, count)
+
+        XCTAssertEqual(s.home.activityStamp("Test"), stamp)
+        XCTAssertEqual(try s.open().activity().count, backups.count)
+        XCTAssertEqual(try s.open().log().count, backups.count + count)
+        XCTAssertNotNil(try s.open().log().first?.restored)
+    }
+
     func testRestoreDoesNotFollowLinks() throws {
         let s = try Sandbox()
         try s.write("dir/a", "a")
