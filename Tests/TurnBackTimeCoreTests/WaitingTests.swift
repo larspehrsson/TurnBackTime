@@ -127,10 +127,82 @@ final class WaitingTests: XCTestCase {
         rename(file, file + ".away")
         XCTAssertThrowsError(try s.backup()) { XCTAssertTrue("\($0)".hasPrefix("Can't find the backup at"), "\($0)") }
         rename(file + ".away", file)
+        // Some servers don't let it be undone.
+        guard !s.isOnRealShare else { return XCTAssertFalse(try s.backup().offline) }
         chmod(file, 0)
         XCTAssertThrowsError(try s.backup()) { XCTAssertTrue("\($0)".hasSuffix("Permission denied"), "\($0)") }
         chmod(file, 0o600)
         XCTAssertFalse(try s.backup().offline)
+    }
+
+    /// The drive goes away after its first file was read, which macOS can also have remembered.
+    func testDriveGoneBeforeLocking() throws {
+        let s = try Sandbox()
+        try s.write("a", "a")
+        _ = try s.create()
+        try s.backup()
+        try s.write("a", "b")
+        let repo = try s.open()
+        repo.openedShare = { s.unplug() }
+        XCTAssertTrue(try Backup.run(repo).offline)
+        XCTAssertGreaterThan(try s.open().waitingBytes(), 0)
+        s.plugIn()
+        XCTAssertFalse(try s.backup().offline)
+        // A cleanup can't do without the drive.
+        let cleaning = try s.open()
+        cleaning.openedShare = { s.unplug() }
+        XCTAssertThrowsError(try cleaning.cleanup())
+        s.plugIn()
+        try s.assertRestores()
+
+        // When somebody else is busy, the drive is there, or was just now.
+        for isHere in [false, true] {
+            var other = try s.open()
+            if !isHere { try elsewhere(s) { other = try Repository(named: "Test", home: $0) } }
+            try other.openShare()
+            try other.lock()
+            try s.write("a", "c \(isHere)")
+            XCTAssertThrowsError(try s.backup()) { XCTAssertTrue(isHere ? $0 is Repository.BusyHere : $0 is Repository.Busy, "\($0)") }
+            XCTAssertEqual(try s.open().waitingBytes(), 0)
+            XCTAssertFalse(try Disk.exists(s.open().waitingFolder))
+            other.unlock()
+        }
+        XCTAssertFalse(try s.backup().offline)
+        try s.assertRestores()
+    }
+
+    /// The folder that the drive was mounted on can stay when it is gone, and not only in /Volumes.
+    func testFolderOfTheDriveStaysBehind() throws {
+        let s = try Sandbox()
+        try s.write("a", "a")
+        _ = try s.create()
+        try s.backup()
+        let file = s.home.folder("Test") + "/mount-point", real = try XCTUnwrap(Disk.mountPoint(of: s.destination))
+        XCTAssertEqual(try String(contentsOfFile: file, encoding: .utf8), real)
+        func assertAway(_ isAway: Bool, _ message: String) throws {
+            try s.write("a", message)
+            if isAway { return XCTAssertTrue(try s.backup().offline, message) }
+            XCTAssertThrowsError(try s.backup(), message) { XCTAssertTrue("\($0)".hasPrefix("Can't find the backup at"), "\($0)") }
+        }
+        // A folder without a backup in it, on the same disk as before: that isn't a drive that went away.
+        s.unplug()
+        try FileManager.default.createDirectory(atPath: s.share, withIntermediateDirectories: false)
+        try assertAway(false, "local")
+        // As if a drive was mounted there, or somewhere else before the backup was moved.
+        try Data(s.share.utf8).write(to: URL(fileURLWithPath: file))
+        try assertAway(true, "mounted")
+        for other in [s.share + "-2", s.share + "/Test.turnbacktime", "/", s.root + "/elsewhere"] {
+            try Data(other.utf8).write(to: URL(fileURLWithPath: file))
+            try assertAway(false, other)
+        }
+        rmdir(s.share)
+        s.plugIn()
+        XCTAssertFalse(try s.backup().offline)
+        XCTAssertEqual(try String(contentsOfFile: file, encoding: .utf8), real)
+        // From an older version.
+        unlink(file)
+        XCTAssertFalse(try s.backup().offline)
+        try s.assertRestores()
     }
 
     func testFirstBackupNeedsTheDrive() throws {

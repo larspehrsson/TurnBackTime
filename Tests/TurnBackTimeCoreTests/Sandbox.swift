@@ -15,6 +15,8 @@ final class Sandbox {
     /// A folder on a real network drive, when TURNBACK_TEST_SHARE says where to make one.
     private let realShare = ProcessInfo.processInfo.environment["TURNBACK_TEST_SHARE"].map { $0 + "/test-" + UUID().uuidString }
 
+    var isOnRealShare: Bool { realShare != nil }
+
     init() throws {
         LockedKey.allowWeakForTests = true
         Repository.diskForTests = (500_000_000_000, 1_000_000_000_000)

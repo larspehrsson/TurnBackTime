@@ -161,7 +161,7 @@ final class BackupTests: XCTestCase {
         s.config.sources = [s.root]
         try s.write("a", "a")
         _ = try s.create()
-        XCTAssertEqual(try s.backup().newFiles, 1)
+        XCTAssertEqual(try s.backup().newFiles, s.isOnRealShare ? 2 : 1)  // the link to the drive counts
         XCTAssertEqual(try s.backup().newFiles, 0)
     }
 

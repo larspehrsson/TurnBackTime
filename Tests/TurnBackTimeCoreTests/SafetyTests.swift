@@ -322,10 +322,10 @@ final class SafetyTests: XCTestCase {
 
         // Not possible while the share is away: that would leave the data without a way to find it.
         _ = try s.create()
-        rename(s.destination, s.root + "/away")
+        XCTAssertEqual(rename(s.destination, s.share + "/away"), 0)
         XCTAssertThrowsError(try s.open().deleteEverything())
         XCTAssertEqual(s.home.names(), ["Test"])
-        XCTAssertTrue(Disk.exists(s.root + "/away/repository.json"))
+        XCTAssertTrue(Disk.exists(s.share + "/away/repository.json"))
     }
 
     func testFailedCreationLeavesNothingBehind() throws {
@@ -343,15 +343,15 @@ final class SafetyTests: XCTestCase {
         try s.write("a", "a")
         _ = try s.create()
         try s.backup()
-        let old = s.root + "/old"
+        let old = s.share + "/old"
         try Sandbox.shell("/bin/cp", "-R", s.destination, old)
         try s.write("a", "b")
         try s.backup()
-        rename(s.destination, s.root + "/newer")
+        XCTAssertEqual(rename(s.destination, s.share + "/newer"), 0)
         XCTAssertThrowsError(try s.backup(), "not connected")
         XCTAssertFalse(Disk.exists(s.destination))
         // The share was put back to an earlier state: stop, rather than build on something wrong.
-        rename(old, s.destination)
+        XCTAssertEqual(rename(old, s.destination), 0)
         XCTAssertThrowsError(try s.backup())
         try s.open().rebuild()
         XCTAssertEqual(try s.backup().changedFiles, 1)

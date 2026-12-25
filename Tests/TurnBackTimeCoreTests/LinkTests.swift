@@ -52,7 +52,7 @@ final class LinkTests: XCTestCase {
         let r = try s.backup()
         XCTAssertEqual(r.newFiles, 6)
         XCTAssertEqual(try current(s), followed)
-        XCTAssertEqual(r.warnings.count, 2, "\(r.warnings)")  // the loop and "/"
+        XCTAssertEqual(r.warnings.count, s.isOnRealShare ? 3 : 2, "\(r.warnings)")  // the loop and "/", and a network drive
 
         // Nothing changed, so nothing happens.
         for dryRun in [true, false] {

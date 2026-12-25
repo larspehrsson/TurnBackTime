@@ -128,6 +128,48 @@ final class SharingTests: XCTestCase {
         XCTAssertNotEqual(try b.open().catalog.head(), before)
     }
 
+    /// Both change the file that says what the backup is, when it is from before computers could share one.
+    func testPasswordWhileAComputerIsAdded() throws {
+        for isOlder in [false, true] {
+            let s = try Sandbox(), a = try Machine("a", s), b = try Machine("b", s), path = s.destination + "/repository.json"
+            defer { withExtendedLifetime(s) {} }
+            func info() throws -> RepositoryInfo { try JSON.decoder().decode(RepositoryInfo.self, from: Data(contentsOf: URL(fileURLWithPath: path))) }
+            try a.write("f", "a"); try b.write("f", "b")
+            try a.create(); try a.backup(); try b.join()
+            var old = try info()
+            old.format = 1
+            try JSON.encoder().encode(old).write(to: URL(fileURLWithPath: path))
+            if isOlder {
+                // A version up to 0.1.41 changes it without the lock, while b is catching up.
+                let joining = try b.open()
+                joining.lookedAtLock = {
+                    joining.lookedAtLock = {}
+                    do { try a.open().changePassword(to: "new", iterations: 1000); XCTFail("b has the lock") } catch { XCTAssertTrue(error is Repository.Busy, "\(error)") }
+                    do {
+                        old.lockedKey = try LockedKey.lock(XCTUnwrap(a.home.keys.key(for: old.id)), password: "new", repository: old.id, iterations: 1000)
+                        try JSON.encoder().encode(old).write(to: URL(fileURLWithPath: path))
+                    } catch { XCTFail("\(error)") }
+                }
+                _ = try Backup.run(joining)
+            } else {
+                // b is added while the key is calculated from the password.
+                let isDone = expectation(description: "changed"), changing = try a.open()
+                DispatchQueue.global().async {
+                    do { try changing.changePassword(to: "new", iterations: 10_000_000) } catch { XCTFail("\(error)") }
+                    isDone.fulfill()
+                }
+                Thread.sleep(forTimeInterval: 0.2)
+                try b.backup()
+                XCTAssertNoThrow(try XCTUnwrap(info().lockedKey).unlock(password: "pw", repository: old.id), "that was too quick to test anything")
+                wait(for: [isDone], timeout: 60)
+            }
+            XCTAssertEqual(try info().format, 2)
+            XCTAssertNoThrow(try XCTUnwrap(info().lockedKey).unlock(password: "new", repository: old.id))
+            XCTAssertFalse(Disk.exists(s.destination + "/lock"))
+            for m in [a, b] { try m.backup(); try m.assertRestores() }
+        }
+    }
+
     func testFilesInCommonAreStoredOnce() throws {
         let s = try Sandbox(), a = try Machine("a", s), b = try Machine("b", s)
         let common = random(9 << 20)

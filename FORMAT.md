@@ -77,15 +77,22 @@ for others a node with parent -1. `runs.computer` says who made a run, and throu
 Objects belong to nobody: they stay as long as a version of any computer uses them.
 
 `lock` is JSON: `machine`, `host`, `since`, `token` (random) and `beat`, a number that goes up every minute while its owner is at work.
-A lock that is 15 minutes older than a file written just now can be taken over: rename it, check that it is still the same
+`hardware`, a SHA-256 of the hardware UUID and `machine` in hex, tells a Mac from one that was made from a copy of its disk.
+A lock that is 15 minutes older than a file written just now can be taken over, also when it can't be read, or when it is 15 minutes
+newer, because the clock of the drive was wrong: rename it, check that it is still the same
 one, and create a new one. Its owner may only be asleep, so whoever takes over leaves the unfinished work alone and begins a new
 data file. Right before a computer writes to a data file or deletes one, it checks that the lock still has its own token, and stops if
 not. Should it commit anyway, in that moment, the last commit in the data file with the highest number counts, and a computer that
 finds its own last commit isn't an ancestor of that one loads the catalog again. After a commit it checks once more, because if that
 one doesn't count, what it was to replace is still needed: the old files after a cleanup, or what was waiting on the computer itself.
 If it does count, nobody needs those any more, so they are deleted without checking again.
-A network drive may keep the old lock for as long as its owner has the file open, so it gets another name (`lock.old-…`) and stays
-until a later takeover can delete it.
+A network drive may keep the old lock for as long as its owner has the file open, so it gets another name (`lock.old-…`, and then
+`lock.old-….tmp` when it is deleted) and stays until a later computer can delete it.
+
+Until there is a commit in the new data file, the next computer has to stay away from the old one too. So a takeover that saved nothing
+doesn't delete its lock, and `turnback unlock` doesn't either. They write in it that nobody has it: an empty `machine`, a new `token`, and
+a date long ago, so that anyone can take it over at once. After a crash, `tookOver` in the lock tells its owner the same. And whoever
+creates a lock and finds a `lock.old-…` without `.tmp` at the end was just quicker than the one who took over, and does as if it did that itself.
 
 ## Getting files out without TurnBackTime
 

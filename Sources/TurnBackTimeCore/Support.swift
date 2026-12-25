@@ -333,6 +333,13 @@ enum Disk {
         guard unlink(path) == 0 else { throw BackupError.posix("Can't delete", path) }
     }
 
+    /// Where the disk is connected that this is on.
+    static func mountPoint(of path: String) -> String? {
+        var s = statfs()
+        guard statfs(path, &s) == 0 else { return nil }
+        return withUnsafePointer(to: &s.f_mntonname) { $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) } }
+    }
+
     static func resolve(_ path: String) -> String? {
         guard let real = realpath(path, nil) else { return nil }
         defer { free(real) }

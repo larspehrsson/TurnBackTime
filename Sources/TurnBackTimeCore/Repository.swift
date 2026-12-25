@@ -47,6 +47,8 @@ public final class Repository {
     var failAfterMerging = false
     /// As if it fell asleep between looking at the lock and writing.
     var ignoresLostLock = false
+    /// Called between opening the backup and taking the lock.
+    var openedShare: () -> Void = {}
     /// Called when it has just made sure that it has the lock.
     var lookedAtLock: () -> Void = {}
     /// For tests: how much still fits on this Mac.
@@ -63,9 +65,13 @@ public final class Repository {
     private var lockTimer: DispatchSourceTimer?
     private let lockQueue = DispatchQueue(label: "turnbacktime.lock")
     private(set) var tookOver = false
+    /// Whether there was a commit since we have the lock.
+    private var hasSaved = false
     /// How often a computer shows that it is at work, and when others may go on without it.
     var lockBeat: TimeInterval = 60
     var lockExpires: TimeInterval = 15 * 60
+    /// Which Mac this really is.
+    var hardware = Home.hardware
     /// How often a repair looks whether it can begin.
     var repairWait: TimeInterval = 5
 
@@ -231,8 +237,15 @@ public final class Repository {
         let parent = (directory as NSString).deletingLastPathComponent
         guard let folder = try? Disk.status(parent), (try? Disk.list(parent)) != nil else { return true }
         // A folder left behind in /Volumes isn't a drive.
-        return parent.hasPrefix("/Volumes/") && folder.st_dev == (try? Disk.status("/Volumes"))?.st_dev
+        if parent.hasPrefix("/Volumes/") && folder.st_dev == (try? Disk.status("/Volumes"))?.st_dev { return true }
+        // Nor is one in another place, where the drive was at the last look that went well.
+        guard let point = FileManager.default.contents(atPath: mountPointPath).map({ String(decoding: $0, as: UTF8.self) }),
+            let real = Disk.resolve(parent), (real + "/").hasPrefix(point + "/") else { return false }
+        return Disk.mountPoint(of: real) != point
     }
+
+    /// Where the drive with the backup was connected.
+    private var mountPointPath: String { home.folder(config.name) + "/mount-point" }
 
     /// What reading from a drive that is gone fails with.
     private static let noAnswer: Set<Int32> = [ETIMEDOUT, ENOTCONN, ENXIO, ENODEV, EIO, ESTALE, ENETDOWN, ENETUNREACH, ENETRESET, EHOSTDOWN, EHOSTUNREACH,
@@ -254,11 +267,14 @@ public final class Repository {
         }
         let saved = try JSON.encoder().encode(info)
         if FileManager.default.contents(atPath: savedInfoPath) != saved { try Disk.writeAtomically(saved, to: savedInfoPath) }
+        if let point = Disk.mountPoint(of: directory).map({ Data($0.utf8) }), FileManager.default.contents(atPath: mountPointPath) != point {
+            try? Disk.writeAtomically(point, to: mountPointPath)
+        }
     }
 
     /// Another backup in the place of ours could be an old one with a weak password, or simply
     /// another drive. Nothing of it may replace what this Mac knows, and nothing may be added to it.
-    private func readOurInfo() throws -> RepositoryInfo {
+    func readOurInfo() throws -> RepositoryInfo {
         let new = try Self.readInfo(directory)
         let mark = FileManager.default.contents(atPath: Self.encryptedMark(home, config.name)).flatMap { UUID(uuidString: String(decoding: $0, as: UTF8.self)) }
         guard let ours = savedInfo()?.id ?? mark, ours != new.id else { return new }
@@ -335,7 +351,12 @@ public final class Repository {
         try openShare()
         guard cipher.isOn, let master = try home.keys.key(for: info.id) else { throw BackupError("This backup isn't encrypted") }
         guard !password.isEmpty else { throw BackupError("The password can't be empty") }
-        info.lockedKey = try LockedKey.lock(master, password: password, repository: info.id, iterations: iterations ?? LockedKey.defaultIterations)
+        let key = try LockedKey.lock(master, password: password, repository: info.id, iterations: iterations ?? LockedKey.defaultIterations)
+        // That took a while. The first time that a second computer is added, that changes this file too, see `takePlace`.
+        defer { unlock() }
+        if info.format < 2 { try lock() }
+        info = try readOurInfo()
+        info.lockedKey = key
         try Disk.writeAtomically(JSON.encoder(pretty: true).encode(info), to: Disk.join(directory, RepositoryInfo.fileName))
     }
 
@@ -403,6 +424,7 @@ public final class Repository {
                 // An old lock that is still open somewhere, see `discardLock`. It is empty.
             }
         }
+        tookOver = false  // no file is left that somebody could go on in
         unlock()
         try Disk.discard(Disk.join(directory, RepositoryInfo.fileName))
         let left = try Disk.list(directory).filter { !$0.hasPrefix(Self.lockName + ".") }
@@ -423,6 +445,13 @@ public final class Repository {
         var token: String?
         /// Goes up while the computer is at work. Nil from older versions, which don't do that.
         var beat: Int?
+        /// Its owner took over from somebody who may only be asleep, and still has to know that after a crash.
+        var tookOver: Bool?
+        /// Tells a Mac from one that was made from a copy of its disk, with the same `machine`. Nil from older versions.
+        var hardware: String?
+
+        /// Nobody has it, see `giveUpLock`.
+        var isGivenUp: Bool { machine.isEmpty }
     }
 
     /// Another computer is writing to the backup now.
@@ -441,12 +470,23 @@ public final class Repository {
     private static func lookAtLock(_ path: String) throws -> (data: Data, lock: Lock?)? {
         let file: File
         do { file = try File(path, O_RDONLY) } catch let error as BackupError where error.code == ENOENT { return nil }
+        return try readLock(file)
+    }
+
+    private static func readLock(_ file: File) throws -> (data: Data, lock: Lock?) {
         _ = fcntl(file.fd, F_NOCACHE, 1)
-        let data = try file.readUpTo(4096)
+        let data = try file.read(at: 0, count: 4096)
         return (data, try? JSON.decoder().decode(Lock.self, from: data))
     }
 
     private static func readLock(_ path: String) -> (data: Data, lock: Lock?)? { try? lookAtLock(path) }
+
+    private static func write(_ lock: Lock, to file: File) throws {
+        let data = try JSON.encoder().encode(lock)
+        guard lseek(file.fd, 0, SEEK_SET) == 0 else { throw BackupError.posix("Can't write", file.path) }
+        try file.write(data)
+        guard ftruncate(file.fd, Int64(data.count)) == 0 else { throw BackupError.posix("Can't write", file.path) }
+    }
 
     /// Takes a lock away. The computer that it is from can be asleep with the file open: until it
     /// wakes up, a network drive then doesn't delete it, and doesn't put another file in its place.
@@ -457,14 +497,39 @@ public final class Repository {
         try? Disk.discard(aside)
     }
 
-    /// Whether a lock hasn't been touched for a long time. Compares with a new file on the same
-    /// drive, because the clocks of two computers can differ.
-    private func isAbandoned(_ path: String) -> Bool {
-        let probe = path + ".probe-" + UUID().uuidString
+    /// Leaves the lock to whoever comes next, as one that isn't kept up any more. Somebody may be asleep
+    /// in the middle of writing. Without a lock, the next one wouldn't know that, and write in the same file.
+    private func giveUpLock(_ path: String, _ token: String? = nil) throws {
+        do {
+            let file = try File(path, O_RDWR)
+            guard try token == nil || Self.readLock(file).lock?.token == token else { return }
+            try Self.write(Lock(machine: "", host: home.computerName, since: Date(), token: UUID().uuidString, beat: 0), to: file)
+            try file.sync()
+            // Versions up to 0.1.41 only look at the date.
+            let longAgo = timespec(tv_sec: 978_307_200, tv_nsec: 0)
+            futimens(file.fd, [longAgo, longAgo])
+        } catch {
+            // It can be the lock of somebody who took over meanwhile.
+            if let token, Self.readLock(path)?.lock?.token != token { return }
+            // `lock` looks for this too, but older versions don't.
+            try Disk.move(path, to: path + ".old-" + UUID().uuidString)
+        }
+    }
+
+    /// The date that the drive gives a new file, because the clocks of two computers can differ. Nil when that doesn't work.
+    func timeOnTheDrive() -> Date? {
+        let probe = Disk.join(directory, Self.lockName + ".probe-" + UUID().uuidString)
         defer { unlink(probe) }
         guard let file = try? File(probe, O_WRONLY | O_CREAT | O_EXCL), (try? file.write(Data([10]))) != nil, (try? file.sync()) != nil,
-            let now = try? Disk.status(probe), let then = try? Disk.status(path) else { return false }
-        return Double(now.modified - then.modified) / 1e9 >= lockExpires
+            let now = try? Disk.status(probe) else { return nil }
+        return Date(timeIntervalSince1970: Double(now.modified) / 1e9)
+    }
+
+    /// Whether a lock hasn't been touched for a long time. That can also be one with a date in the future, from when
+    /// the clock of the drive was wrong.
+    private func isAbandoned(_ path: String) -> Bool {
+        guard let now = timeOnTheDrive(), let then = try? Disk.status(path) else { return false }
+        return abs(now.timeIntervalSince1970 - Double(then.modified) / 1e9) >= lockExpires
     }
 
     /// Shows the others that we are still at work.
@@ -472,13 +537,16 @@ public final class Repository {
         let timer = DispatchSource.makeTimerSource(queue: lockQueue)
         timer.schedule(deadline: .now() + lockBeat, repeating: lockBeat)
         var beat = 0
+        let looked = lookedAtLock
         timer.setEventHandler {
-            guard Self.readLock(path)?.lock?.token == mine.token else { return }  // lost; the next write finds out
+            // Reads and writes the same file, whatever it is called by then: another computer can take over in
+            // between. Not open all the time, because a network drive doesn't delete it then.
+            guard let file = try? File(path, O_RDWR), (try? Self.readLock(file))?.lock?.token == mine.token else { return }  // lost; the next write finds out
+            looked()
             beat += 1
             var new = mine
             new.beat = beat
-            guard let data = try? JSON.encoder().encode(new), let file = try? File(path, O_WRONLY) else { return }
-            try? file.write(data)
+            try? Self.write(new, to: file)
         }
         timer.resume()
         lockTimer = timer
@@ -511,45 +579,69 @@ public final class Repository {
     /// on later, so nothing may be written where it was writing.
     func lock() throws {
         try lockHere()
+        (tookOver, hasSaved) = (false, false)
         if isOffline { return }
-        tookOver = false
-        let mine = Lock(machine: try home.machineID(), host: home.computerName, since: Date(), token: UUID().uuidString, beat: 0)
+        let machine = try home.machineID()
+        let mine = Lock(machine: machine, host: home.computerName, since: Date(), token: UUID().uuidString, beat: 0,
+                        hardware: hardware.map { sha256(Data(($0 + machine).utf8)).hex })
         let share = Disk.join(directory, Self.lockName)
         for _ in 0..<4 {
             do {
                 let file = try explainingRefusal(to: "write to") { try File(share, O_WRONLY | O_CREAT | O_EXCL) }
+                do {
+                    try Self.write(mine, to: file)
+                    try file.sync()
+                    keepLock(share, try afterTakingOver(mine, file))
+                } catch {
+                    // Nobody could tell whose it is, so it would keep everybody away.
+                    guard let there = Self.readLock(share), there.lock == nil || there.lock?.token == mine.token,
+                        (try? Self.discardLock(share)) != nil, isAway(error) else { throw error }
+                    // The drive did delete it, so it isn't away. Network drives say that when they are full.
+                    throw BackupError("Can't write to \(directory). Is the drive full?", code: ENOSPC)
+                }
                 lockToken = mine.token
-                try file.write(JSON.encoder().encode(mine))
-                try file.sync()
-                keepLock(share, mine)
                 return lookedAtLock()
             } catch let error as BackupError where error.code == EEXIST {
-                guard let (data, other) = Self.readLock(share) else { continue }  // gone just now
+                guard let (data, other) = try Self.lookAtLock(share) else { continue }  // gone just now
                 // We hold the lock on this Mac, so a lock from this Mac is left over from a crash.
-                if other?.machine == mine.machine {
+                let isOurs = other?.machine == mine.machine && (other?.hardware == nil || other?.hardware == mine.hardware)
+                if isOurs, other?.tookOver == nil {
                     try explainingRefusal(to: "write to") { try Self.discardLock(share) }
                     continue
                 }
-                guard other?.beat != nil, isAbandoned(share) else {
-                    let who = other.map { "\($0.host) is using the backup since \($0.since.formatted())" } ?? "Another computer is using the backup"
-                    throw Busy(description: other != nil && other?.beat == nil
-                        ? "\(who). If that isn't true, run: turnback unlock --backup \"\(config.name)\"" : "\(who). Only one can write at a time")
+                guard isOurs || other?.isGivenUp == true || ((other == nil || other?.beat != nil) && isAbandoned(share)) else {
+                    let unlock = "turnback unlock --backup \"\(config.name)\""
+                    guard let other else { throw Busy(description: "Another computer is using the backup, or stopped just when it began. That ends by itself after 15 minutes, or at once with: \(unlock)") }
+                    let who = "\(other.host) is using the backup since \(other.since.formatted())"
+                    throw Busy(description: other.beat == nil ? "\(who). If that isn't true, run: \(unlock)" : "\(who). Only one can write at a time")
                 }
-                let aside = share + ".old-" + mine.token!
-                guard rename(share, aside) == 0 else { continue }
-                guard Self.readLock(aside)?.data == data else {  // somebody else was first
-                    renamex_np(aside, share, UInt32(RENAME_EXCL))
-                    continue
+                let aside = share + ".old-" + UUID().uuidString
+                guard rename(share, aside) == 0 else {
+                    if errno == ENOENT { continue }
+                    throw BackupError.posix("Can't replace", share)
                 }
-                tookOver = true
-                // Not being able to delete it is no problem, see `discardLock`. Later it can be.
-                try? Disk.discard(aside)
-                for name in (try? Disk.list(directory)) ?? [] where name.hasPrefix(Self.lockName + ".old-") && name.hasSuffix(".tmp") {
-                    try? Disk.remove(Disk.join(directory, name))
-                }
+                if Self.readLock(aside)?.data == data { tookOver = true } else { renamex_np(aside, share, UInt32(RENAME_EXCL)) }  // somebody else was first
             }
         }
         throw BackupError("Can't lock the backup")
+    }
+
+    /// Finds out whether this lock replaces one that was taken over, and writes that in it. The old one is
+    /// still there then, under another name. Whoever moved it isn't always the one who gets the new lock.
+    private func afterTakingOver(_ mine: Lock, _ file: File) throws -> Lock {
+        var mine = mine
+        let old = try Disk.list(directory).filter { $0.hasPrefix(Self.lockName + ".old-") }.map { Disk.join(directory, $0) }
+        // Not our own, which somebody took for the old one, and puts back.
+        let replaced = old.filter { !$0.hasSuffix(".tmp") && Self.readLock($0)?.lock?.token != mine.token }
+        if tookOver || !replaced.isEmpty {
+            (tookOver, mine.tookOver) = (true, true)
+            try Self.write(mine, to: file)
+            try file.sync()
+        }
+        // Not being able to delete them is no problem, see `discardLock`. Later it can be.
+        for path in replaced { try? Disk.discard(path) }
+        for path in old where path.hasSuffix(".tmp") { try? Disk.remove(path) }
+        return mine
     }
 
     private var readingPath: String { home.folder(config.name) + "/reading" }
@@ -589,7 +681,10 @@ public final class Repository {
         lockTimer = nil
         lockQueue.sync {}  // not in the middle of a beat
         let share = Disk.join(directory, Self.lockName)
-        if let lockToken, Self.readLock(share)?.lock?.token == lockToken { try? Self.discardLock(share) }
+        if let lockToken {
+            if tookOver && !hasSaved { try? giveUpLock(share, lockToken) }
+            else if Self.readLock(share)?.lock?.token == lockToken { try? Self.discardLock(share) }
+        }
         lockToken = nil
         localLock = nil
     }
@@ -597,7 +692,7 @@ public final class Repository {
     public func forceUnlock() throws {
         try openShare()
         let path = Disk.join(directory, Self.lockName)
-        if Disk.exists(path) { try Self.discardLock(path) }
+        do { try giveUpLock(path) } catch where !Disk.exists(path) {}  // nobody has it, or not any more
     }
 
     // MARK: Starting and ending a write
@@ -610,12 +705,16 @@ public final class Repository {
         do {
             if let away { throw away }
             try openShare()
+            openedShare()
+            // For a while, macOS still knows what it read from a drive that is gone, so that may only come out here.
+            try lock()
         } catch {
-            guard offline, away != nil || isAway(error), try canWorkOffline() else { throw error }
+            guard offline, !(error is Busy), !(error is BusyHere), away != nil || isAway(error), try canWorkOffline() else { throw error }
+            localLock = nil
             try openOffline()
             log("\(error)")
+            try lock()
         }
-        try lock()
         if isOffline {
             try prepareWaiting()
         } else {
@@ -653,7 +752,12 @@ public final class Repository {
 
     /// Undoes everything since the last commit and releases the locks.
     func endWriting() {
+        let started = writer?.started ?? []
         stopWriting()
+        // The next one leaves every file alone that is there, so nobody else would delete these.
+        if tookOver && !hasSaved {
+            for number in started where (try? confirmLock()) != nil { try? Disk.discard(Disk.join(directory, DataFile.name(number))) }
+        }
         if localLock != nil { try? putBack() }
         unlock()
     }
@@ -720,6 +824,7 @@ public final class Repository {
         // If another computer took over just before that, its backup is the one that counts. Then
         // nothing may be given up that this commit was meant to replace.
         try confirmLock()
+        hasSaved = true
         let firstFile = lists.first?.place.file ?? location.file
         lists.removeAll()
 

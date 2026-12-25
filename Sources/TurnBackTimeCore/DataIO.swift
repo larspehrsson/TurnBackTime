@@ -9,6 +9,8 @@ final class DataWriter {
     private var buffer = Data()
     private(set) var position: Location
     private(set) var bytesWritten: Int64 = 0
+    /// The data files that this made, as long as no commit can be in them.
+    private(set) var started: [Int] = []
 
     /// For tests: pretend the share disappears after this many bytes.
     var failAfterBytes: Int64?
@@ -48,6 +50,7 @@ final class DataWriter {
 
     /// Goes straight after the commit record, in the same file.
     func appendTrailer(sequence: Int64, commit: Location) throws {
+        started.removeAll()
         try put(Trailer(repository: repository, sequence: sequence, commitOffset: commit.offset,
                         ownOffset: position.offset).encoded())
         try flush()
@@ -60,6 +63,7 @@ final class DataWriter {
         try mayWrite()
         let number = position.file + 1
         output = try File(Disk.join(directory, DataFile.name(number)), O_RDWR | O_CREAT | O_EXCL)
+        started.append(number)
         Disk.syncDirectory(directory)
         position = Location(file: number, offset: 0)
         try put(DataFile.header(repository: repository, number: number))

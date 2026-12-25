@@ -124,6 +124,7 @@ extension Repository {
             place = Computer(id: id, machine: machine, name: "", root: try catalog.addNode(parent: Catalog.aboveRoots, name: "computer \(id)"), config: config)
             // Before the first list with two computers, so that no older program can miss it.
             if info.format < 2 {
+                info = try readOurInfo()  // the password can have been changed since
                 info.format = 2
                 try Disk.writeAtomically(JSON.encoder(pretty: true).encode(info), to: Disk.join(directory, RepositoryInfo.fileName))
             }

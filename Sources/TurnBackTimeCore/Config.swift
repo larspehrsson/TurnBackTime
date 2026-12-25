@@ -159,4 +159,10 @@ public struct Home {
         try Disk.writeAtomically(Data(id.utf8), to: file)
         return id
     }
+
+    /// The number that Apple gave this Mac.
+    static let hardware: String? = {
+        var id = [UInt8](repeating: 0, count: 16), wait = timespec(tv_sec: 5, tv_nsec: 0)
+        return gethostuuid(&id, &wait) == 0 ? NSUUID(uuidBytes: id).uuidString : nil
+    }()
 }

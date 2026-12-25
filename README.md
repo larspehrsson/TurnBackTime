@@ -65,6 +65,8 @@ Finder. Until then it protects against mistakes, but not against losing this Mac
 - The first backup needs the drive. So do `cleanup` and `verify`.
 - If another Mac changed the backup in the meantime, the versions made here are added to it. If that is interrupted, they
   stay on this Mac too, and the next backup with the drive goes on.
+- A drive that is connected in another way than by Finder or TurnBackTime, for example with `mount_smbfs`, needs the option
+  `soft`. Without that, a backup hangs until the drive is back.
 
 ### Several computers
 
