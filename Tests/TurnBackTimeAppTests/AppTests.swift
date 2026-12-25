@@ -894,6 +894,15 @@ final class AppTests: XCTestCase {
         let other = try XCTUnwrap(model.others.first), last = try XCTUnwrap(model.othersLastRun[other.id])
         XCTAssertNil(other.daysLate(since: last, last + 6 * 86400))
         XCTAssertEqual(other.daysLate(since: last, last + 8 * 86400), 8)
+        // Late is what it was at the last backup of this Mac.
+        XCTAssertEqual(model.lateOthers, [])
+        let catalog = try Repository(model.config, home: model.home).catalog
+        try catalog.db.run("UPDATE runs SET finished=finished-8*86400 WHERE computer=?", [.int(other.id)])
+        model.refresh()
+        XCTAssertEqual(model.lateOthers, [other.id])
+        try catalog.db.run("UPDATE runs SET complete=0 WHERE computer=?", [.int(other.id)])
+        model.refresh()
+        XCTAssertEqual([model.othersLastRun.count, model.lateOthers.count], [0, 0], "it only just began")
         XCTAssertEqual(Blocked(), Blocked(background: false, notifications: false), "tests never ask macOS")
         var answered = false
         Blocked.look(model.home) { _ in answered = true }
@@ -930,7 +939,7 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(days[0].title, Format.day(Date()))
         XCTAssertEqual(days.flatMap(\.entries).map(\.summary), [
             "\(1234.formatted()) new, 1 changed, 2 deleted", "Nothing new", "Nothing new", "3 changed, kept on this Mac, 2 warnings",
-            "It broke", "Waiting for the drive", "Waiting for another computer", "Stopped", "Backed up",
+            "It broke", "No connection to the drive", "Waiting for another computer", "Stopped", "Backed up",
             "2 new, 3 renamed", "1 changed, 2 renamed, 2 deleted",
         ])
         func cleaned(_ versions: Int64, _ freed: Int64, _ change: (inout Activity) -> Void = { _ in }) -> String {

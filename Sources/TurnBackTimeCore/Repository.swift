@@ -51,6 +51,10 @@ public final class Repository {
     var openedShare: () -> Void = {}
     /// Called when it has just made sure that it has the lock.
     var lookedAtLock: () -> Void = {}
+    /// Whether the disk leaves less room for what waits here than the settings do.
+    var isDiskFull = false
+    /// For tests: how far the clock of this Mac is ahead.
+    static var clockAheadForTests = 0.0
     /// For tests: how much still fits on this Mac.
     var roomForTests: Int64?
     /// For tests: the disk of this Mac, so that they don't depend on how full it really is.
@@ -248,6 +252,13 @@ public final class Repository {
 
     /// Where the drive with the backup was connected.
     private var mountPointPath: String { home.folder(config.name) + "/mount-point" }
+
+    /// Whether work on the drive stopped because it went away. A drive with a damaged disk is still there
+    /// after such an error, and then waiting doesn't solve it.
+    func wentAway(_ error: Error) -> Bool {
+        if isOffline || !isAway(error) { return false }
+        return (error as? BackupError)?.code != EIO || (try? Self.readInfo(directory)) == nil
+    }
 
     /// What reading from a drive that is gone fails with.
     private static let noAnswer: Set<Int32> = [ETIMEDOUT, ENOTCONN, ENXIO, ENODEV, EIO, ESTALE, ENETDOWN, ENETUNREACH, ENETRESET, EHOSTDOWN, EHOSTUNREACH,

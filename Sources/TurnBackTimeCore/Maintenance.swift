@@ -136,7 +136,7 @@ extension Repository {
             activity.error = "\(error)"
             activity.cancelled = error is Cancelled
             if activity.cancelled { activity.cause = cause() ?? .stopped }
-            if error is Busy { activity.cause = .busy }
+            if error is Busy || error is BusyHere { activity.cause = .busy }
             throw error
         }
     }
@@ -156,6 +156,7 @@ extension Repository {
         defer { if !dryRun { home.setRunning(nil, config.name) } }
 
         if let purging { try purge(purging, &report) } else {
+            if !dryRun { try checkClock() }
             let all = try catalog.computers()
             for computer in all.isEmpty ? [me] : all where computer.id != removing?.id { try expire(computer, now: now, &report) }
         }
@@ -233,22 +234,48 @@ extension Repository {
         try db.run("\(tree) DELETE FROM versions WHERE node IN tree", [.int(node)])
     }
 
+    /// With a clock that is ahead, everything looks old enough to delete. So this compares it with the
+    /// clock of the drive. When that is the wrong one, cleaning up goes on: then nothing in the backup is
+    /// as old as the drive says it is now, or this Mac made backups all through the time in between.
+    /// A clock that jumped leaves a gap there, also when the newest backup has the wrong date too.
+    private func checkClock() throws {
+        let now = Date() + Self.clockAheadForTests, day = 86400.0
+        guard let drive = timeOnTheDrive(), now > drive + day else { return }
+        let runs = try catalog.runs(), limit = drive + day
+        if !runs.contains(where: { $0.finished <= limit }) { return }
+        let mine = runs.filter { $0.computer == me.id && $0.finished <= now }.map(\.finished).sorted()
+        if let before = mine.last(where: { $0 <= limit }), mine.last! > limit {
+            let times = [before] + mine.filter { $0 > limit } + [now]
+            if zip(times, times.dropFirst()).allSatisfy({ $1.timeIntervalSince($0) < now.timeIntervalSince(drive) / 2 }) { return }
+        }
+        func text(_ date: Date) -> String { date.formatted(date: .long, time: .shortened) }
+        throw BackupError("""
+            Nothing was deleted. This Mac says that it is \(text(now)), and the drive says \(text(drive)). With the wrong date, \
+            versions would be deleted too early. Check the clocks of both
+            """)
+    }
+
     private func expire(_ computer: Computer, now: Date, _ report: inout CleanupReport) throws {
         let config = computer.id == me.id ? config : computer.config
         let day = 86400.0
         let replaced = String(now.timeIntervalSince1970 - Double(config.keepDays) * day)
         let deleted = String(config.keepDeletedDays == 0 ? -1 : now.timeIntervalSince1970 - Double(config.keepDeletedDays) * day)
         let db = catalog.db
+        // A backup that was made while the clock was behind isn't older than the ones before it. Unless
+        // those are from while it was ahead, and still in the future.
         try db.run("""
             DELETE FROM versions WHERE id IN (
-                WITH ranked AS (
+                WITH times AS (
+                    SELECT id, max(finished, coalesce(max(CASE WHEN finished<=CAST(?5 AS REAL) THEN finished END) OVER (PARTITION BY computer ORDER BY id), 0)) AS finished
+                    FROM runs),
+                ranked AS (
                     SELECT id, kind, ended_run, row_number() OVER (PARTITION BY node ORDER BY id DESC) AS rank,
                         max(ended_run IS NULL) OVER (PARTITION BY node) AS alive, max(ended_run) OVER (PARTITION BY node) AS last_end
                     FROM versions WHERE created_run IN (SELECT id FROM runs WHERE computer=?4))
-                SELECT id FROM ranked WHERE ended_run IS NOT NULL AND (
-                    (NOT alive AND (SELECT finished FROM runs WHERE id=last_end) < CAST(?1 AS REAL))
-                    OR (kind<>2 AND rank>?2 AND (SELECT finished FROM runs WHERE id=ended_run) < CAST(?3 AS REAL))))
-            """, [.text(deleted), .int(Int64(config.keepVersions)), .text(replaced), .int(computer.id)])
+                SELECT r.id FROM ranked r LEFT JOIN times l ON l.id=last_end LEFT JOIN times e ON e.id=ended_run WHERE ended_run IS NOT NULL AND (
+                    (NOT alive AND l.finished < CAST(?1 AS REAL))
+                    OR (kind<>2 AND rank>?2 AND e.finished < CAST(?3 AS REAL))))
+            """, [.text(deleted), .int(Int64(config.keepVersions)), .text(replaced), .int(computer.id), .text(String(now.timeIntervalSince1970))])
         report.expiredVersions += db.changes
     }
 

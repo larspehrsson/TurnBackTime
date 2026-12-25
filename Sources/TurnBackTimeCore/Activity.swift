@@ -15,6 +15,8 @@ public struct Activity: Codable {
     public var waitingFiles: Int?
     /// The first of them.
     public var waitingPaths: [String]?
+    /// Whether that was because of the disk, and not because of the limit in the settings.
+    public var diskFull: Bool?
     /// Files that only got another name or place. `run` counts each as a new and a deleted one.
     public var renamedFiles: Int?
     /// Only there when it was a cleanup.
@@ -31,7 +33,7 @@ public struct Activity: Codable {
         case stopped
         /// Stopped because the Mac shut down or the user logged out. Goes on by itself.
         case interrupted
-        /// The drive wasn't there.
+        /// The drive wasn't there, or went away halfway.
         case unreachable
         /// Another computer was writing to the same backup.
         case busy
@@ -45,6 +47,28 @@ public struct Activity: Codable {
         self.started = started
         self.finished = finished
         self.run = run
+    }
+
+    /// Something that trying again may not solve.
+    var isFailure: Bool { error != nil && cause == nil && !cancelled }
+
+    /// By the user, who doesn't want it to start again five minutes later.
+    var isStopped: Bool { cancelled && cause != .interrupted }
+
+    /// A few minutes are no mistake.
+    static let clockMargin = 300.0
+
+    /// Written while the clock was ahead. So nobody knows when it really was, and until that date it
+    /// would look as if everything was just done.
+    func isAhead(of now: Date) -> Bool { finished > now + Self.clockMargin }
+
+    /// Why files didn't fit on this Mac. An older version didn't write that down.
+    public func whyNoRoom(_ config: BackupConfig) -> String {
+        switch diskFull {
+        case true?: "this Mac's disk is nearly full"
+        case false?: "only \(config.offlineLimit) GB may wait on this Mac"
+        case nil: "there isn't enough room on this Mac"
+        }
     }
 
     public func count(_ kind: Change.Kind) -> Int64 {
@@ -70,7 +94,49 @@ extension Home {
         a.warnings = Array(a.warnings.prefix(Activity.mostWarnings))
         guard var line = try? JSON.encoder().encode(a) else { return }
         line.append(10)
-        if let file = try? File(a.cleanup == nil ? activityPath(name) : cleanupPath(name), O_WRONLY | O_CREAT | O_APPEND) { try? file.write(line) }
+        let path = a.cleanup == nil ? activityPath(name) : cleanupPath(name)
+        guard let file = openLog(path) else { return }
+        defer { withExtendedLifetime(file) {} }  // it has the lock
+        try? file.write(line)
+        var s = stat()
+        if fstat(file.fd, &s) == 0, s.st_size > Self.mostLogBytes { shorten(path) }
+    }
+
+    /// Every look at the schedule reads the log, so it can't grow forever. Tests change it.
+    static var mostLogBytes = 4_000_000
+
+    /// Locked, because another process may add a line or shorten it at the same moment. Shortening puts
+    /// a new file in its place, and then the line has to go there.
+    private func openLog(_ path: String) -> File? {
+        while let file = try? File(path, O_WRONLY | O_CREAT | O_APPEND) {
+            flock(file.fd, LOCK_EX)
+            var a = stat(), b = stat()
+            if fstat(file.fd, &a) != 0 || stat(path, &b) != 0 || a.st_ino == b.st_ino { return file }
+        }
+        return nil
+    }
+
+    /// Leaves out the oldest lines, but never of the newest 200, which the app shows. From before that it
+    /// keeps the last backup that went well, and the last one on the drive, which the schedule needs.
+    private func shorten(_ path: String) {
+        guard let data = FileManager.default.contents(atPath: path) else { return }
+        let lines = data.split(separator: 10), now = Date()
+        var first = lines.count, size = 0
+        while first > 0, lines.count - first < 200 || size + lines[first - 1].count < Self.mostLogBytes / 2 {
+            first -= 1
+            size += lines[first].count + 1
+        }
+        func last(_ isWanted: (Activity) -> Bool) -> Int? {
+            lines[..<first].lastIndex { line in
+                guard let a = try? JSON.decoder().decode(Activity.self, from: Data(line)) else { return false }
+                return a.error == nil && !a.isAhead(of: now) && isWanted(a)
+            }
+        }
+        let older = Set([last { _ in true }, last { $0.offline != true }].compactMap { $0 }).sorted()
+        guard older.count < first else { return }
+        let kept = (older.map { lines[$0] } + lines[first...]).reduce(into: Data()) { $0 += $1 + [10] }
+        // When the disk is full, it stays as it is.
+        do { try Disk.writeAtomically(kept, to: path) } catch { unlink(path + ".tmp") }
     }
 
     func activities(_ name: String) -> [Activity] { read(activityPath(name)) }
@@ -85,7 +151,8 @@ extension Home {
     public func activityStamp(_ name: String) -> Int64 {
         [activityPath(name), cleanupPath(name)].reduce(0) { sum, path in
             var s = stat()
-            return stat(path, &s) == 0 ? sum + s.st_size : sum
+            // Not only the size: a line can take the place of an older one.
+            return stat(path, &s) == 0 ? sum &+ s.st_size &+ s.modified : sum
         }
     }
 }

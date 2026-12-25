@@ -70,27 +70,44 @@ public struct Schedule: Codable, Equatable {
 
     /// Whether to start now. This looks back instead of waiting for an exact moment, so a time
     /// at which the Mac was asleep or off is made up for. A backup to this Mac is enough while
-    /// the drive is away. When it is back, that still has to be copied.
-    func isDue(_ now: Date, attempts: [Activity], away: Bool = false, calendar: Calendar = .current) -> Bool {
-        if !away, shouldCopy(now, attempts: attempts) { return true }
+    /// the drive is away. When it is back, that still has to be copied, see `shouldCopy`.
+    func isDue(_ now: Date, attempts: [Activity], waiting: Bool = false, away: Bool = false, calendar: Calendar = .current) -> Bool {
+        if !away, shouldCopy(now, attempts: attempts, waiting: waiting) { return true }
         guard let slot = latest(before: now, calendar: calendar), slot >= since else { return false }
-        return shouldTry(now, after: attempts.filter { $0.finished >= slot })
-    }
-
-    /// Whether the last backup was made without the drive, and still has to be copied to it.
-    func shouldCopy(_ now: Date, attempts: [Activity]) -> Bool {
-        guard let last = attempts.lastIndex(where: { $0.error == nil }), attempts[last].offline == true else { return false }
-        return shouldTry(now, after: Array(attempts[(last + 1)...]))
-    }
-
-    private func shouldTry(_ now: Date, after attempts: [Activity]) -> Bool {
-        let tried = attempts.filter { $0.cause != .interrupted }
-        // Done, or stopped by the user, who doesn't want it to start again five minutes later.
+        let tried = attempts.filter { $0.finished >= slot && !$0.isAhead(of: now) && $0.cause != .interrupted }
         if tried.contains(where: { $0.error == nil || $0.cancelled }) { return false }
-        let failures = tried.filter { $0.cause != .unreachable && $0.cause != .busy }
-        if failures.count > retries { return false }
+        let failures = tried.filter(\.isFailure)
+        return failures.count <= retries && hasWaited(now, after: failures)
+    }
+
+    /// Whether to copy what was backed up without the drive. Until then it is only here, so this never
+    /// stops for good. `waiting` says that there is something, also when that backup was stopped or
+    /// failed halfway.
+    func shouldCopy(_ now: Date, attempts: [Activity], waiting: Bool = false) -> Bool {
+        let attempts = attempts.filter { !$0.isAhead(of: now) }
+        let done = attempts.lastIndex { $0.error == nil }
+        guard waiting || done.map({ attempts[$0].offline == true }) ?? false else { return false }
+        // The user doesn't want it now. After the next attempt, on a schedule or by hand, that is over.
+        let stop = attempts.lastIndex(where: \.isStopped)
+        if let stop, stop == attempts.count - 1 { return false }
+        return hasWaited(now, after: attempts[(max(done ?? -1, stop ?? -1) + 1)...].filter(\.isFailure))
+    }
+
+    /// Whether to tell about the last failure. Only after all the retries: one that goes away by itself is
+    /// no news. The next scheduled time can come before the last retry, so what counts is how often it
+    /// failed since the last success.
+    func isNews(_ now: Date, attempts: [Activity]) -> Bool {
+        let attempts = attempts.filter { !$0.isAhead(of: now) }
+        let last = attempts.lastIndex { $0.error == nil || $0.isStopped } ?? -1
+        let count = attempts[(last + 1)...].filter(\.isFailure).count
+        return count > 0 && count % (retries + 1) == 0
+    }
+
+    /// After the last retry, the wait gets longer every time, up to a day.
+    private func hasWaited(_ now: Date, after failures: [Activity]) -> Bool {
         guard let last = failures.map(\.finished).max() else { return true }
-        return now >= last + Double(retryMinutes) * 60
+        let wait = Double(retryMinutes) * 60, more = pow(2, Double(max(0, failures.count - retries)))
+        return now >= last + max(wait, min(86400, wait * more))
     }
 }
 
@@ -99,7 +116,10 @@ public enum Scheduler {
     /// Whether the app should finish this backup as soon as the drive is back, because it was made
     /// without the drive and has no schedule. With one, `run` does that.
     public static func isLeftToTheApp(_ config: BackupConfig, home: Home, now: Date = Date()) -> Bool {
-        config.schedule == nil && home.running(config.name) == nil && Schedule().shouldCopy(now, attempts: home.activities(config.name))
+        guard config.schedule == nil, home.running(config.name) == nil else { return false }
+        // There is no next time that starts it again after the user stopped it. So it does that after a day.
+        let attempts = home.activities(config.name).filter { !$0.isStopped || $0.finished > now - 86400 }
+        return Schedule().shouldCopy(now, attempts: attempts, waiting: Repository.isWaiting(config, home))
     }
 
     /// `cancelled` tells whether to stop, and why. `outdated` tells that the app was replaced by an
@@ -111,16 +131,31 @@ public enum Scheduler {
         var notices: [Notice] = []
         for name in home.names() {
             guard cancelled() == nil, !outdated() else { break }
-            guard let config = try? home.load(name), home.running(name) == nil else { continue }
+            guard home.running(name) == nil else { continue }
+            let config: BackupConfig
+            do { config = try home.load(name) } catch {
+                guard Disk.exists(home.configPath(name)) else { continue }  // removed just now
+                var reminders = Reminders(home, BackupConfig(name: name, destination: "", sources: []), now: now())
+                reminders.settings("\(error)")
+                reminders.save()
+                notices += reminders.notices
+                continue
+            }
             var reminders = Reminders(home, config, now: now()), reason = Reminders.Reason.unknown
+            reminders.settings(nil)
             if let schedule = config.schedule {
                 if schedule.onlyOnPower && onBattery {
                     reason = .because("It doesn't start on battery power, and this Mac isn't connected to power.")
                 } else {
                     reason = attempt(config, schedule, home, now, cancelled, &reminders)
+                    reminders.now = now()  // a backup can take hours
                 }
             }
-            if cancelled() == nil { reminders.look(home.activities(name), reason) }
+            if cancelled() == nil {
+                let log = home.activities(name)
+                reminders.look(log, reason)
+                if let last = Home.lastOnTheDrive(in: log, now()) { reminders.look(at: { try Repository(config, home: home).othersLastRun() }, asOf: last) }
+            }
             if cancelled() == nil, !outdated() { cleanUp(config, home, now, onBattery, cancelled, &reminders) }
             reminders.save()
             notices += reminders.notices
@@ -132,8 +167,8 @@ public enum Scheduler {
     /// Makes a backup if one is due. Returns why not, when that is news for this process.
     private static func attempt(_ config: BackupConfig, _ schedule: Schedule, _ home: Home, _ now: () -> Date, _ cancelled: @escaping () -> Activity.Cause?,
                                 _ reminders: inout Reminders) -> Reminders.Reason {
-        let name = config.name, all = home.activities(name)
-        guard schedule.isDue(now(), attempts: all) else { return .unknown }
+        let name = config.name, all = home.activities(name).filter { !$0.isAhead(of: now()) }
+        guard schedule.isDue(now(), attempts: all, waiting: Repository.isWaiting(config, home)) else { return .unknown }
         var reason = Reminders.Reason.unknown
         do {
             let repo = try Repository(config, home: home)
@@ -157,14 +192,13 @@ public enum Scheduler {
             let report = try Backup.run(repo, cancelled: { cancelled() != nil }, cause: cancelled, away: away)
             let lately = all.filter { $0.finished > now() - 30 * 86400 }
             reminders.done(report.warnings, known: Set(lately.flatMap(\.warnings)))
-            if !report.offline { reminders.look(at: (try? repo.othersLastRun()) ?? []) }
         } catch {
-            if error is Repository.Busy { return .because("\(error)") }  // tried again every time
+            if error is Repository.Busy || error is Repository.BusyHere { return .because("\(error)") }  // tried again every time
             if error is Cancelled { return reason }
-            // Only when it stops trying. A failure that goes away by itself is no news.
-            let slot = schedule.latest(before: now()) ?? .distantPast
-            let count = home.activities(name).filter { $0.finished >= slot && $0.error != nil && $0.cause == nil }.count
-            if count > schedule.retries { reminders.failed("\(error)") }
+            let log = home.activities(name)
+            // The drive went away halfway. Tried again every time.
+            if log.last?.cause == .unreachable { return .because("\(error)") }
+            if schedule.isNews(now(), attempts: log) { reminders.failed("\(error)") }
         }
         return reason
     }
@@ -183,7 +217,7 @@ public enum Scheduler {
             reminders.cleanedUp(report.problems, known: Set(before.filter { $0.finished > now() - 60 * 86400 }.flatMap(\.warnings)),
                                 hadProblems: before.last { !$0.cancelled }.map { $0.error != nil || !$0.warnings.isEmpty } ?? false)
         } catch {
-            if error is Repository.Busy || error is Cancelled { return }
+            if error is Repository.Busy || error is Repository.BusyHere || error is Cancelled { return }
             let slot = schedule.latest(before: now()) ?? .distantPast
             let count = home.cleanups(name).filter { $0.finished >= slot && $0.error != nil && $0.cause == nil }.count
             if count > schedule.retries { reminders.notCleanedUp("\(error)") }

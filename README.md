@@ -30,7 +30,8 @@ if it is moved or deleted, the schedule stops until the app is opened again.
 
 Old versions are only deleted when you clean up, unless you choose a schedule for that too, with "Options…" on the Backup tab,
 under Cleanup. It then deletes what no longer has to be kept by the settings there, without asking. While backups fail, or
-are only on this Mac, it waits: the old versions may be all there is.
+are only on this Mac, it waits: the old versions may be all there is. Nothing is cleaned up either while the clock of this
+Mac is more than a day ahead of the drive's, because then versions look older than they are.
 
 The Log tab has a line for every backup and cleanup. Click one to see what it did.
 
@@ -41,10 +42,13 @@ You get a notification when something needs your attention, and otherwise hear n
 - There was no complete backup on the drive for 3 days, whatever the reason: the drive is away, it keeps failing, or nobody
   started it. This comes once a day until it is solved. With a weekly or monthly schedule, only after one was missed.
 - A scheduled backup failed, also after trying again.
-- A scheduled backup couldn't read something that it could read before. In the Log, "Leave These Out…" leaves out what macOS doesn't let
-  it read.
+- The drive is away, and not everything fits on this Mac until it is back. This comes once.
+- A scheduled backup couldn't read something that you didn't hear about before. This comes at most once a day. In the Log,
+  "Leave These Out…" leaves out what macOS doesn't let it read.
 - A scheduled cleanup failed, also after trying again, or found damage in the backup.
-- Another computer in the same backup hasn't made one for a week.
+- The settings can't be read, because of a mistake in the file. This comes once a day until it is solved.
+- Another computer in the same backup hasn't made one for a week, or never finished its first. This Mac sees that when it
+  makes a backup itself.
 
 Change this under "Remind me" in "Schedule…". For this, macOS starts TurnBackTime every five minutes without a schedule too. The
 Backup tab says so when notifications or the background are turned off in System Settings.

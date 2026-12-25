@@ -2,7 +2,7 @@ import Foundation
 
 /// Something about a backup that the user should hear about.
 public struct Notice: Equatable {
-    public enum Kind: String { case failed, overdue, warnings, other, cleanup }
+    public enum Kind: String { case failed, overdue, warnings, other, cleanup, settings, room }
 
     public var kind: Kind
     public var backup: String
@@ -31,6 +31,9 @@ extension BackupConfig {
     /// Whether macOS has to start us now and then.
     public var needsAgent: Bool { hasSchedule || remindDays > 0 }
 
+    /// The same when other computers may use this backup as well.
+    public func needsAgent(isShared: Bool) -> Bool { needsAgent || isShared && watchOthers }
+
     /// For how many days nothing was backed up, when that is too long. Nil when all is well.
     func daysLate(since last: Date, _ now: Date, limit: Int) -> Int? {
         let days = Int(now.timeIntervalSince(last) / 86400)
@@ -46,14 +49,20 @@ extension Computer {
     /// How long another computer can go without a backup before the others say so.
     static let patience = 7
 
-    public func daysLate(since last: Date, _ now: Date = Date()) -> Int? { config.daysLate(since: last, now, limit: Self.patience) }
+    public func daysLate(since last: Date, _ now: Date = Date()) -> Int? {
+        // One that is due gets a day: that computer may be asleep, or waiting until this one is done.
+        config.schedule?.missed(since: last, now - 86400) == false ? nil : config.daysLate(since: last, now, limit: Self.patience)
+    }
 }
 
 extension Home {
+    static func lastOnTheDrive(in log: [Activity], _ now: Date) -> Date? {
+        log.filter { $0.error == nil && $0.offline != true && !$0.isAhead(of: now) }.map(\.finished).max()
+    }
+
     /// When everything was last on the drive, by the log. If that never happened: when the backup was set up.
-    public func lastOnTheDrive(_ name: String, _ log: [Activity]? = nil) -> Date {
-        let done = (log ?? activities(name)).filter { $0.error == nil && $0.offline != true }
-        if let last = done.map(\.finished).max() { return last }
+    public func lastOnTheDrive(_ name: String, _ log: [Activity]? = nil, _ now: Date = Date()) -> Date {
+        if let last = Self.lastOnTheDrive(in: log ?? activities(name), now) { return last }
         var s = stat()
         return stat(folder(name), &s) == 0 ? Date(timeIntervalSince1970: Double(s.born) / 1e9) : Date()
     }
@@ -97,6 +106,15 @@ struct Reminders {
         var failure: String?
         /// The same for other computers.
         var others: [String: Date]?
+        /// Which backup of this Mac the last look at them was about.
+        var seen: Date?
+        /// When the user last heard what couldn't be read, and what came up since then.
+        var warned: Date?
+        var unsaid: [String]?
+        /// Whether the user heard that files don't fit on this Mac, since everything was last on the drive.
+        var full: Bool?
+        /// When the user last heard that the settings can't be read.
+        var settings: Date?
     }
 
     private static let day = 86400.0
@@ -105,7 +123,7 @@ struct Reminders {
 
     private let home: Home
     private let config: BackupConfig
-    private let now: Date
+    var now: Date
     private var memory: Memory
     private let before: Memory
     private(set) var notices: [Notice] = []
@@ -130,18 +148,44 @@ struct Reminders {
         notices.append(Notice(kind: kind, backup: config.name, computer: computer, title: title, message: message))
     }
 
-    /// It stopped trying. The same failure is news once a day.
+    /// How long ago that was. When the clock was ahead then, it doesn't count.
+    private func passed(since date: Date?) -> TimeInterval {
+        guard let date, date <= now + Activity.clockMargin else { return .infinity }
+        return now.timeIntervalSince(date)
+    }
+
+    /// What is wrong with the settings, or nil. Nothing is backed up until that is solved, so it comes once a day.
+    mutating func settings(_ error: String?) {
+        guard let error else {
+            if memory.settings != nil { solved.append(Notice.id(.settings, config.name)) }
+            memory.settings = nil
+            return
+        }
+        guard passed(since: memory.settings) >= Self.day else { return }
+        memory.settings = now
+        say(.settings, "The settings of “\(config.name)” can't be read", "It isn't backed up until that is solved. \(error)")
+    }
+
+    /// Trying again didn't help. The same failure is news once a day.
     mutating func failed(_ error: String) {
-        guard memory.failure != error || now.timeIntervalSince(memory.said ?? .distantPast) >= Self.day else { return }
+        guard memory.failure != error || passed(since: memory.said) >= Self.day else { return }
         (memory.failure, memory.said) = (error, now)
         say(.failed, "“\(config.name)” wasn't backed up", error)
     }
 
-    /// `known` are the warnings of earlier backups.
+    /// `known` are the warnings of earlier backups. At most once a day: a program can keep making files
+    /// that only it can read. What is new in the meantime is said the next time.
     mutating func done(_ warnings: [String], known: Set<String>) {
-        var seen = known
+        var seen = known.subtracting(memory.unsaid ?? [])
         let new = warnings.prefix(Activity.mostWarnings).filter { !$0.hasSuffix(Backup.readsAgain) && !$0.hasPrefix(Repository.notCopied) && seen.insert($0).inserted }
         guard let first = new.first else { return }
+        let rest = (memory.unsaid ?? []).filter { !new.contains($0) }
+        // Not a full day, or a daily backup would now and then come just too early.
+        guard passed(since: memory.warned) >= Self.day - 3600 else {
+            memory.unsaid = (rest + new).suffix(Activity.mostWarnings)
+            return
+        }
+        (memory.warned, memory.unsaid) = (now, rest.isEmpty ? nil : rest)
         say(.warnings, "“\(config.name)” was backed up, but not everything", first + (new.count > 1 ? "\nAnd \((new.count - 1).formatted()) more. See the Log." : ""))
     }
 
@@ -159,7 +203,16 @@ struct Reminders {
 
     /// Once a day until there is a backup.
     mutating func look(_ log: [Activity], _ reason: Reason) {
-        let last = home.lastOnTheDrive(config.name, log)
+        // Files that didn't fit on this Mac aren't backed up at all. The last line is right, also with a wrong clock.
+        let latest = log.last { $0.error == nil }, left = latest?.offline == true ? latest?.waitingFiles : nil
+        if latest?.offline != true, memory.full != nil {
+            memory.full = nil
+            solved.append(Notice.id(.room, config.name))
+        } else if let latest, let left, memory.full == nil {
+            memory.full = true
+            say(.room, "“\(config.name)” doesn't fit on this Mac", "\(left == 1 ? "1 file isn't" : "\(left.formatted()) files aren't") backed up until the drive is back, because \(latest.whyNoRoom(config)).")
+        }
+        let last = home.lastOnTheDrive(config.name, log, now)
         guard let days = config.daysLate(since: last, now) else {
             memory.late = nil
             if memory.said != nil, let latest = log.last(where: { $0.cause == nil }), latest.error == nil {
@@ -168,12 +221,14 @@ struct Reminders {
             }
             return
         }
-        memory.late = memory.late ?? now
-        guard now.timeIntervalSince(memory.late!) >= Self.grace, now.timeIntervalSince(memory.said ?? .distantPast) >= Self.day else { return }
+        if passed(since: memory.late) == .infinity { memory.late = now }
+        guard passed(since: memory.late) >= Self.grace, passed(since: memory.said) >= Self.day else { return }
         memory.said = now
         let time = days == 1 ? "1 day" : "\(days) days"
         if case .away(_, waiting: true) = reason {
-            return say(.overdue, "“\(config.name)” is waiting for its drive", "The drive hasn't been there for \(time). Everything new is only on this Mac until then.")
+            var but = ""
+            if let latest, let left { but = ", except \(left == 1 ? "1 file that isn't" : "\(left.formatted()) files that aren't") backed up at all, because \(latest.whyNoRoom(config))" }
+            return say(.overdue, "“\(config.name)” is waiting for its drive", "The drive hasn't been there for \(time). Everything new is only on this Mac until then\(but).")
         }
         let never = !log.contains { $0.error == nil }
         say(.overdue, never ? "“\(config.name)” hasn't been backed up from this Mac yet" : "“\(config.name)” hasn't been backed up for \(time)", explain(reason, log))
@@ -190,28 +245,36 @@ struct Reminders {
         return config.schedule == nil ? "It has no schedule, so it only runs when you start it." : "Open TurnBackTime to see what it is doing."
     }
 
-    /// The other computers in this backup. Only right after a backup, when this Mac knows what they did.
-    mutating func look(at others: [(computer: Computer, last: Date)]) {
+    /// The other computers in this backup. This Mac only knows what they did until its own last backup on
+    /// the drive, so that is when they are judged. By today's date, it would say that they are late when
+    /// this Mac is. `others` is only asked for after a new one.
+    mutating func look(at others: () throws -> [(computer: Computer, last: Date, isComplete: Bool)], asOf time: Date) {
+        guard memory.seen != time, let others = try? others() else { return }
+        memory.seen = time
         var said = memory.others ?? [:]
-        for (c, last) in others {
+        for (c, last, isComplete) in others {
             let key = String(c.id)
-            guard config.watchOthers, let days = c.daysLate(since: last, now) else {
+            guard config.watchOthers, let days = c.daysLate(since: last, time) else {
                 if said.removeValue(forKey: key) != nil { solved.append(Notice.id(.other, config.name, c.id)) }
                 continue
             }
-            guard now.timeIntervalSince(said[key] ?? .distantPast) >= Double(Computer.patience) * Self.day else { continue }
+            guard passed(since: said[key]) >= Double(Computer.patience) * Self.day else { continue }
             said[key] = now
-            say(.other, "“\(c.name)” hasn't been backed up for \(days) days", "It uses the backup “\(config.name)” together with this Mac. Open TurnBackTime there to see why.", about: c.id)
+            say(.other, isComplete ? "“\(c.name)” hasn't been backed up for \(days) days" : "“\(c.name)” hasn't finished its first backup in \(days) days",
+                "This Mac saw that at its own last backup. Both use “\(config.name)”. Open TurnBackTime there to see why.", about: c.id)
         }
         memory.others = said.isEmpty ? nil : said
     }
 }
 
 extension Repository {
-    /// The other computers in this backup and their last complete backup, as far as this Mac knows.
-    public func othersLastRun() throws -> [(computer: Computer, last: Date)] {
+    /// The other computers in this backup and their last complete backup, as far as this Mac knows. For
+    /// one that never finished any, `last` is when it began the first.
+    public func othersLastRun() throws -> [(computer: Computer, last: Date, isComplete: Bool)] {
         try others().compactMap { c in
-            try catalog.runs(where: "computer=? AND complete=1", [.int(c.id)]).last.map { (c, $0.finished) }
+            let runs = try catalog.runs(where: "computer=?", [.int(c.id)])
+            if let last = runs.last(where: \.complete) { return (c, last.finished, true) }
+            return runs.first.map { (c, $0.started, false) }
         }
     }
 }

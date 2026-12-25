@@ -92,9 +92,46 @@ final class ScheduleTests: XCTestCase {
         XCTAssertFalse(s.isDue(at("2026-12-20 12:10"), attempts: [here], away: true, calendar: calendar))
         XCTAssertTrue(s.isDue(at("2026-12-21 12:10"), attempts: [here], away: true, calendar: calendar))
         XCTAssertFalse(due("2026-12-20 12:20", here, attempt("2026-12-20 12:10", "2026-12-20 12:12")))
+        // Copying it never stops for good. After the last retry, the wait gets longer, up to a day.
+        s.retries = 2
+        func copies(_ now: Date, _ failures: Int) -> Bool {
+            s.shouldCopy(now, attempts: [here] + Array(repeating: attempt("2026-12-20 12:10", "2026-12-20 12:12", "x"), count: failures))
+        }
+        for (failures, minutes) in [(1, 5), (2, 5), (3, 10), (4, 20), (5, 40), (8, 320), (11, 1440), (500, 1440)] {
+            let time = at("2026-12-20 12:12") + Double(minutes) * 60
+            XCTAssertFalse(copies(time - 1, failures), "\(failures)")
+            XCTAssertTrue(copies(time, failures), "\(failures)")
+        }
+        s.retries = 1
         let stopped = attempt("2026-12-20 12:10", "2026-12-20 12:12", "Stopped", .stopped)
         XCTAssertFalse(due("2026-12-20 12:20", here, stopped))
         XCTAssertTrue(due("2026-12-21 12:00", here, stopped), "stopped for today, not for ever")
+    }
+
+    /// One backup was made while the clock was a year ahead.
+    func testClockWasAhead() throws {
+        var s = Schedule()
+        s.since = at("2026-12-20 09:00")
+        func attempt(_ time: String, offline: Bool = false, _ error: String? = nil) -> Activity {
+            var a = Activity(started: at(time), finished: at(time))
+            (a.error, a.offline) = (error, offline ? true : nil)
+            return a
+        }
+        func due(_ now: String, _ attempts: Activity...) -> Bool { s.isDue(at(now), attempts: attempts, calendar: calendar) }
+        let ahead = attempt("2027-12-22 12:00"), before = attempt("2026-12-22 08:00")
+        XCTAssertTrue(due("2026-12-22 12:10", before, ahead))
+        XCTAssertFalse(due("2026-12-22 12:30", before, ahead, attempt("2026-12-22 12:15")))
+        XCTAssertTrue(due("2026-12-22 16:00", before, ahead, attempt("2026-12-22 12:15")), "and it goes on")
+        XCTAssertFalse(due("2026-12-22 12:10", attempt("2026-12-22 12:12")), "a few minutes are no mistake")
+        XCTAssertTrue(due("2026-12-22 12:10", attempt("2026-12-22 12:05", offline: true), ahead), "still to be copied")
+
+        let sandbox = try Sandbox()
+        try sandbox.write("a", "a")
+        try scheduled(sandbox)
+        _ = try sandbox.create()
+        sandbox.home.add(Activity(started: Date() + 365 * 86400, finished: Date() + 365 * 86400), to: "Test")
+        _ = Scheduler.run(home: sandbox.home, onBattery: false)
+        XCTAssertEqual(try sandbox.open().completeRuns().count, 1)
     }
 
     /// Every day, last due a minute ago, so that a test never runs across the next time.
@@ -210,6 +247,143 @@ final class ScheduleTests: XCTestCase {
         XCTAssertFalse(try needed(), "the schedule does it")
     }
 
+    /// Without the drive, and stopped, failed or crashed after part of it was kept on this Mac.
+    func testHalfABackupWithoutTheDrive() throws {
+        for how in ["stopped", "interrupted", "failed", "crashed"] {
+            let s = try Sandbox()
+            try s.write("a", "1")
+            _ = try s.create()
+            try s.backup()
+            func needed(_ hours: Double = 0) throws -> Bool { Scheduler.isLeftToTheApp(try s.home.load("Test"), home: s.home, now: Date() + hours * 3600) }
+
+            s.unplug()
+            try s.write("a", "2")
+            for i in 0..<30 { try s.write("d\(i + 10)/new", random(3_000_000)) }
+            let repo = try s.open(), log = s.home.folder("Test") + "/activity.jsonl", before = try Data(contentsOf: URL(fileURLWithPath: log))
+            repo.commitBytes = 10_000_000
+            let fails = ["failed", "crashed"].contains(how)
+            if fails { repo.failAfterBytes = 70_000_000 }
+            var stop = false
+            XCTAssertThrowsError(try Backup.run(repo, cancelled: { stop }, cause: { how == "stopped" ? .stopped : .interrupted }, progress: { stop = !fails && $0.bytesStored > 30_000_000 }))
+            repo.endWriting()
+            if how == "crashed" { try before.write(to: URL(fileURLWithPath: log)) }
+            XCTAssertGreaterThan(try s.open().waitingBytes(), 20_000_000, how)
+            s.plugIn()
+
+            XCTAssertEqual(try needed(0), ["interrupted", "crashed"].contains(how), how)
+            XCTAssertEqual(try needed(0.1), how != "stopped", how)
+            XCTAssertEqual(try needed(23), how != "stopped", how)
+            XCTAssertTrue(try needed(24.1), how)
+
+            // With a schedule, it doesn't wait for the next time. Unless the user stopped it.
+            s.config.schedule = Schedule()
+            (s.config.schedule!.kind, s.config.schedule!.since) = (.daily, Date())
+            let time = Calendar.current.dateComponents([.hour, .minute], from: Date() - 3600)
+            s.config.schedule!.time = time.hour! * 60 + time.minute!
+            try s.home.save(s.config)
+            _ = Scheduler.run(home: s.home, now: { Date() + 360 }, onBattery: false)
+            XCTAssertEqual(try s.open().waitingBytes() == 0, how != "stopped", how)
+            if how == "stopped" { _ = Scheduler.run(home: s.home, now: { Date() + 86400 }, onBattery: false) }
+            XCTAssertEqual(try s.open().waitingBytes(), 0, how)
+            try s.assertRestores()
+            let count = s.home.activities("Test").count
+            _ = Scheduler.run(home: s.home, now: { Date() + 720 }, onBattery: false)
+            XCTAssertEqual(s.home.activities("Test").count, count, "once is enough")
+            s.config.schedule = nil
+            try s.home.save(s.config)
+            XCTAssertFalse(try needed(48), how)
+        }
+    }
+
+    /// No backups again and again when there is nothing to copy, or it can't be copied.
+    func testNothingToCopy() throws {
+        let s = try Sandbox()
+        try s.write("a", "1")
+        _ = try s.create()
+        try s.backup()
+        s.unplug()
+        // It stopped before anything was kept.
+        let repo = try s.open()
+        repo.failAfterBytes = 0
+        XCTAssertThrowsError(try Backup.run(repo))
+        repo.endWriting()
+        s.plugIn()
+        XCTAssertTrue(Disk.exists(repo.waitingFolder))
+        XCTAssertFalse(Repository.isWaiting(s.config, s.home))
+
+        // It fails every time, for 10 days. Looked at every five minutes.
+        var weekly = Schedule()
+        (weekly.kind, weekly.weekdays, weekly.since) = (.weekly, [2], at("2026-12-01 00:00"))
+        for hasSchedule in [false, true] {
+            var log: [Activity] = [], tries: [Date] = []
+            for i in 0..<(10 * 288) {
+                let now = at("2026-12-20 12:00") + Double(i) * 300
+                guard hasSchedule ? weekly.isDue(now, attempts: log, waiting: true, calendar: calendar) : weekly.shouldCopy(now, attempts: log, waiting: true) else { continue }
+                var a = Activity(started: now, finished: now)
+                a.error = "x"
+                log.append(a)
+                tries.append(now)
+            }
+            XCTAssertLessThan(tries.count, 40)
+            XCTAssertGreaterThan(tries.count, 14, "at least once a day")
+        }
+    }
+
+    /// Weak Wi-Fi: the drive is there, and goes away while something is written to it.
+    func testDriveGoesAwayHalfway() throws {
+        let s = try Sandbox()
+        try s.write("a", "1")
+        try daily(s)
+        _ = try s.create()
+        func run(leaving: Bool = false) -> [Notice] {
+            var asked = 0
+            defer { if leaving { s.plugIn() } }
+            // It is asked once before it looks for the drive.
+            return Scheduler.run(home: s.home, onBattery: false, cancelled: { asked += 1; if leaving && asked == 2 { s.unplug() }; return nil })
+        }
+        for _ in 0..<8 { XCTAssertEqual(run(leaving: true), []) }
+        XCTAssertEqual(s.home.activities("Test").map(\.cause), [.unreachable], "one line")
+        XCTAssertNotNil(s.home.activities("Test").last?.error)
+        XCTAssertEqual(run(), [])
+        XCTAssertEqual(try s.open().completeRuns().count, 1, "it didn't give up")
+
+        // The same while it copies what was backed up without the drive.
+        s.unplug()
+        try s.write("a", random(1_000_000))
+        XCTAssertTrue(try s.backup().offline)
+        s.plugIn()
+        for _ in 0..<8 { XCTAssertEqual(run(leaving: true), []) }
+        XCTAssertEqual(s.home.activities("Test").map(\.cause), [.unreachable, nil, nil, .unreachable])
+        XCTAssertEqual(run(), [])
+        XCTAssertEqual(try s.open().waitingBytes(), 0)
+        try s.assertRestores()
+    }
+
+    /// A drive that answers with an error isn't away. Then trying again may not help.
+    func testDriveWithAnError() throws {
+        let s = try Sandbox()
+        try s.write("a", "1")
+        _ = try s.create()
+        try s.backup()
+        s.unplug()
+        for i in 0..<3 { try s.write("new\(i)", random(100_000)) }
+        try s.backup()
+        s.plugIn()
+        func fail(_ change: (Repository) -> Void) throws {
+            let repo = try s.open()
+            change(repo)
+            XCTAssertThrowsError(try Backup.run(repo))
+        }
+        try fail { $0.failAfterCopying = 1000 }
+        XCTAssertNil(try XCTUnwrap(s.home.activities("Test").last).cause)
+        var repo = try s.open()
+        XCTAssertFalse(repo.wentAway(BackupError("", code: EIO)))
+        XCTAssertTrue(repo.wentAway(BackupError("", code: ETIMEDOUT)))
+        s.unplug()
+        repo = try s.open()
+        for error in [BackupError("", code: EIO), BackupError("", code: ENOENT)] { XCTAssertTrue(repo.wentAway(error)) }
+    }
+
     func testDriveAwayAfterTheFirstBackup() throws {
         let s = try Sandbox()
         try s.write("a", "1")
@@ -264,6 +438,119 @@ final class ScheduleTests: XCTestCase {
         XCTAssertEqual(s.home.activities("Test").last?.cause, .interrupted)
         _ = Scheduler.run(home: s.home, now: { Date() + 86400 }, onBattery: false)
         XCTAssertNil(s.home.activities("Test").last?.error, "goes on after a restart")
+    }
+
+    /// Such as a rebuild that takes an hour.
+    func testAnotherProcessHere() throws {
+        let s = try Sandbox()
+        try s.write("a", "1")
+        try daily(s)
+        _ = try s.create()
+        let other = try s.open()
+        try other.lock()
+        for i in 0..<8 { XCTAssertEqual(Scheduler.run(home: s.home, now: { Date() + Double(i) * 300 }, onBattery: false), []) }
+        XCTAssertThrowsError(try s.backup()) { XCTAssertTrue($0 is Repository.BusyHere, "\($0)") }
+        XCTAssertEqual(s.home.activities("Test").count, 0)
+        // Only much later it is news, with the reason.
+        let late = [0, 0.05].flatMap { days in Scheduler.run(home: s.home, now: { Date() + (4 + days) * 86400 }, onBattery: false) }
+        XCTAssertEqual(late.count, 1)
+        XCTAssertTrue(late.first?.message.contains("another TurnBackTime process") ?? false, "\(late)")
+        other.unlock()
+        XCTAssertEqual(Scheduler.run(home: s.home, onBattery: false), [])
+        XCTAssertEqual(try s.open().completeRuns().count, 1, "right after it")
+    }
+
+    /// The next scheduled time can come before the last retry.
+    func testFailingWithLongWaits() throws {
+        let start = at("2026-12-20 12:00"), s = try Sandbox()
+        // Whatever the page with the settings offers.
+        for hours in [1, 4, 24] { for retries in [0, 1, 3, 5, 10] { for minutes in [5, 10, 30, 60] {
+            var schedule = Schedule(), log: [Activity] = [], news: [Date] = [], heard: [Date] = []
+            (schedule.hours, schedule.retries, schedule.retryMinutes, schedule.since) = (hours, retries, minutes, start)
+            s.config.name = "\(hours) \(retries) \(minutes)"
+            try s.home.save(s.config)
+            for i in 0..<(3 * 288) {
+                let now = start + Double(i) * 300
+                guard schedule.isDue(now, attempts: log, calendar: calendar) else { continue }
+                var a = Activity(started: now, finished: now)
+                a.error = "x"
+                log.append(a)
+                guard schedule.isNews(now, attempts: log) else { continue }
+                news.append(now)
+                var r = Reminders(s.home, s.config, now: now)
+                r.failed("x")
+                r.save()
+                heard += r.notices.map { _ in now }
+            }
+            XCTAssertLessThanOrEqual(news.count, 3 * 24 / hours, "at most once for every time it was due, also when the error is another one: \(s.config.name)")
+            XCTAssertEqual(try XCTUnwrap(news.first, s.config.name), log[0].finished + Double(retries * minutes) * 60, "after all the retries: \(s.config.name)")
+            XCTAssertTrue((2...3).contains(heard.count), "about once a day: \(s.config.name) \(heard)")
+        } } }
+    }
+
+    /// Every hour for years, with files that can't be read each time.
+    func testLongLog() throws {
+        let s = try Sandbox(), limit = Home.mostLogBytes
+        defer { Home.mostLogBytes = limit }
+        try s.home.save(s.config)
+        let path = s.home.folder("Test") + "/activity.jsonl", start = Date() - 5000 * 3600
+        func add(_ hour: Int, _ warnings: Int = 0, _ change: (inout Activity) -> Void = { _ in }) {
+            var a = Activity(started: start + Double(hour) * 3600, finished: start + Double(hour) * 3600)
+            a.warnings = (0..<warnings).map { "Can't open /a/folder/file\($0): Permission denied" }
+            change(&a)
+            s.home.add(a, to: "Test")
+        }
+        func size() throws -> Int64 { try Disk.status(path).st_size }
+        Home.mostLogBytes = 200_000
+        add(0)  // the last one on the drive
+        add(1) { $0.finished = Date() + 1e8 }  // the clock was ahead
+        add(2) { $0.offline = true }  // the last one that went well
+        for hour in 3..<4000 { add(hour) { $0.error = "x" } }
+        XCTAssertLessThan(try size(), 200_200)
+        var log = s.home.activities("Test")
+        XCTAssertGreaterThan(log.count, 700)
+        XCTAssertEqual(log.prefix(2).map(\.offline), [nil, true])
+        XCTAssertEqual(s.home.lastOnTheDrive("Test").timeIntervalSince(start), 0, accuracy: 0.001)
+        XCTAssertEqual(log.dropFirst(2).map { Int((($0.finished.timeIntervalSince(start)) / 3600).rounded()) }, Array((4000 - log.count + 2)..<4000), "without a gap")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: s.home.folder("Test")).sorted(), ["activity.jsonl", "config.json"])
+
+        // At least what the app shows, however large that is. Then every new line takes the place of an old one.
+        for hour in 4000..<4300 { add(hour, 200) }
+        log = s.home.activities("Test")
+        XCTAssertEqual(log.count, 200 + 1, "and the last one before those that went well")
+        XCTAssertEqual(log.last?.warnings.count, 200)
+        let stamp = s.home.activityStamp("Test"), before = try size()
+        add(4300, 200)
+        XCTAssertEqual(try size(), before)
+        XCTAssertNotEqual(s.home.activityStamp("Test"), stamp, "or the app wouldn't show it")
+
+        // The same for cleanups.
+        for hour in 0..<3000 { add(hour) { ($0.cleanup, $0.error) = (.init(), hour == 5 ? nil : "x") } }
+        XCTAssertLessThan(s.home.cleanups("Test").count, 1500)
+        XCTAssertNil(s.home.cleanups("Test").first?.error)
+        XCTAssertLessThanOrEqual(limit, 4_000_000)
+    }
+
+    /// Several processes add lines, while each of them can also shorten the log.
+    func testLogFromManyAtOnce() throws {
+        let s = try Sandbox(), limit = Home.mostLogBytes
+        defer { Home.mostLogBytes = limit }
+        try s.home.save(s.config)
+        Home.mostLogBytes = 1000  // so nearly every line shortens it
+        let home = s.home, each = 150
+        DispatchQueue.concurrentPerform(iterations: 8) { n in
+            for i in 0..<each {
+                var a = Activity(started: Date(), finished: Date())
+                a.error = "\(n) \(i)"
+                home.add(a, to: "Test")
+            }
+        }
+        let log = home.activities("Test").compactMap { $0.error?.split(separator: " ").compactMap { Int($0) } }
+        XCTAssertEqual(log.count, 200)
+        for n in 0..<8 {
+            let mine = log.filter { $0[0] == n }.map { $0[1] }
+            XCTAssertEqual(mine, Array((each - mine.count)..<each), "nothing in between is lost")
+        }
     }
 
     func testRunningElsewhere() throws {

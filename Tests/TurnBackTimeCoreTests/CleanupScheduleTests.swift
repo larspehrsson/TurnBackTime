@@ -148,6 +148,12 @@ final class CleanupScheduleTests: XCTestCase {
         XCTAssertEqual(run(s), [])
         unlink(lock)
 
+        // So is another process on this Mac.
+        let other = try s.open()
+        try other.lock()
+        XCTAssertEqual(run(s), [])
+        other.unlock()
+
         // A restore or a check needs what would be deleted.
         try autoreleasepool {
             let first = try s.open().keepFromCleanup(), second = try s.open().keepFromCleanup()
@@ -298,5 +304,97 @@ final class CleanupScheduleTests: XCTestCase {
         c.cleanupSchedule?.kind = .weekly
         c.cleanupSchedule?.weekdays = []
         XCTAssertThrowsError(try c.validate())
+    }
+
+    /// A year ahead, everything looks old enough to delete.
+    func testClockIsAhead() throws {
+        let s = try Sandbox(), b = try SharingTests.Machine("b", s), year = 365 * 86400.0
+        defer { Repository.clockAheadForTests = 0 }
+        s.config.keepVersions = 2
+        s.config.cleanupSchedule = Schedule()
+        (s.config.cleanupSchedule!.kind, s.config.cleanupSchedule!.hours, s.config.cleanupSchedule!.since) = (.hours, 1, Date() - 86400)
+        try s.write("gone", "gone")
+        _ = try s.create()
+        for i in 0..<5 { try s.write("a", "\(i)"); try s.backup() }
+        try b.write("b", "b")
+        _ = try Repository.connect(to: b.destination, password: s.password, as: .new(sources: [b.source]), home: b.home)
+        try b.backup()
+        try s.delete("gone")
+        try s.backup()
+        // The last backup of this Mac has the wrong date too, as when the schedule makes one and then cleans up.
+        try s.open().catalog.db.run("UPDATE runs SET finished=finished+? WHERE id=(SELECT max(id) FROM runs)", [.text(String(year))])
+        Repository.clockAheadForTests = year
+
+        XCTAssertGreaterThan(try s.open().cleanup(dryRun: true, minimumWaste: 0, now: Date() + year).expiredVersions, 0, "only shows it")
+        XCTAssertThrowsError(try s.open().cleanup(minimumWaste: 0, now: Date() + year)) { XCTAssertTrue("\($0)".hasPrefix("Nothing was deleted. This Mac says"), "\($0)") }
+        let other = try XCTUnwrap(try s.open().others().first)
+        XCTAssertThrowsError(try s.open().cleanup(removing: other, now: Date() + year))
+        XCTAssertEqual(try s.open().others().count, 1)
+        var notices: [Notice] = []
+        for _ in 0..<10 { notices += Scheduler.run(home: s.home, now: { Date() + year }, onBattery: false).filter { $0.kind == .cleanup } }
+        XCTAssertEqual(notices, [], "not before it tried again")
+        XCTAssertNotNil(s.home.cleanups("Test").last?.error)
+        XCTAssertEqual(try s.open().versions(of: s.source + "/a").count, 5)
+        XCTAssertEqual(try s.restore("gone").1.restored, 1)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: s.destination).filter { $0.contains("probe") }, [])
+        XCTAssertEqual(try s.open().cleanup(purging: s.source + "/gone", now: Date() + year).purgedFiles, 1, "that has nothing to do with dates")
+
+        // A few hours are no reason, and neither is a clock that is behind.
+        for hours in [-1000.0, 23] {
+            Repository.clockAheadForTests = hours * 3600
+            XCTAssertEqual(try s.open().cleanup(minimumWaste: 0).expiredVersions, 0)
+        }
+        Repository.clockAheadForTests = 0
+        XCTAssertEqual(try s.open().cleanup(minimumWaste: 0, now: Date() + 31 * 86400).expiredVersions, 3)
+    }
+
+    /// The clock of the drive is behind, for example in 1970 after a power cut. That doesn't stop cleaning up for good.
+    func testClockOfTheDriveIsBehind() throws {
+        defer { Repository.clockAheadForTests = 0 }
+        // By how many days, and how many there are between two backups.
+        for (days, interval, isDone) in [(3.0, 1.0, true), (30, 7, true), (365, 7, true), (365, 31, true), (20000, 1, true), (10, 7, false)] {
+            let s = try Sandbox()
+            s.config.keepVersions = 2
+            _ = try s.create()
+            for i in 0..<60 where i < 12 || Double(i) * interval < days + interval { try s.write("a", "\(i)"); try s.backup() }
+            let repo = try s.open(), last = try XCTUnwrap(try repo.completeRuns().first).id
+            // The drive has the real time here, and the Mac is ahead with all of it. Since 1970, there was no backup before it.
+            try repo.catalog.db.run("UPDATE runs SET finished=?-(?-id)*?", [.text(String(Date().timeIntervalSince1970 + (days - 0.01) * 86400)), .int(last), .text(String(interval * 86400))])
+            Repository.clockAheadForTests = days * 86400
+            let label = "\(days) days behind, every \(interval) days"
+            if isDone {
+                XCTAssertNoThrow(XCTAssertGreaterThan(try s.open().cleanup(minimumWaste: 0, now: Date() + (days + 40) * 86400).expiredVersions, 0, label), label)
+            } else {
+                XCTAssertThrowsError(try s.open().cleanup(minimumWaste: 0, now: Date() + (days + 40) * 86400), label)
+            }
+        }
+    }
+
+    /// One backup was made with the wrong date.
+    func testDatesOfBackups() throws {
+        let s = try Sandbox(), year = 365 * 86400.0
+        s.config.keepVersions = 1
+        for name in ["gone", "a"] { try s.write(name, "1") }
+        _ = try s.create()
+        try s.backup()
+        try s.delete("gone")
+        try s.write("a", "2")
+        try s.backup()
+        func date(_ run: String, _ change: Double) throws { try s.open().catalog.db.run("UPDATE runs SET finished=finished+? WHERE id=\(run)", [.text(String(change))]) }
+        // Years behind: what it saw go away wasn't deleted years ago.
+        try date("2", -5 * year)
+        XCTAssertEqual(try s.open().cleanup(minimumWaste: 0).expiredVersions, 0)
+        XCTAssertEqual(try s.open().cleanup(minimumWaste: 0, now: Date() + 29 * 86400).expiredVersions, 0)
+        XCTAssertEqual(try s.restore("gone").1.restored, 1)
+        XCTAssertEqual(try s.open().cleanup(minimumWaste: 0, now: Date() + 31 * 86400).expiredVersions, 1, "the first version of a")
+        XCTAssertEqual(try s.open().cleanup(minimumWaste: 0, now: Date() + 181 * 86400).expiredVersions, 1)
+
+        // Years ahead: that keeps only what it replaced itself, and not what later ones did.
+        try s.write("a", "3")
+        try s.backup()
+        try date("3", 50 * year)
+        for i in 4...6 { try s.write("a", "\(i)"); try s.backup() }
+        XCTAssertEqual(try s.open().cleanup(minimumWaste: 0, now: Date() + 31 * 86400).expiredVersions, 3)
+        XCTAssertEqual(try s.open().versions(of: s.source + "/a").count, 2)
     }
 }

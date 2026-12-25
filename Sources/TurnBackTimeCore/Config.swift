@@ -132,14 +132,28 @@ public struct Home {
 
     public func load(_ name: String) throws -> BackupConfig {
         guard let data = FileManager.default.contents(atPath: configPath(name)) else {
-            throw BackupError("There is no backup called \"\(name)\"")
+            throw BackupError(Disk.exists(configPath(name)) ? "Can't read \(configPath(name))" : "There is no backup called \"\(name)\"")
         }
         do {
             let config = try JSON.decoder().decode(BackupConfig.self, from: data)
             try config.validate()
+            // Everything else about this backup is in a folder with that name.
+            guard config.name.caseInsensitiveCompare(name) == .orderedSame else { throw BackupError("\(configPath(name)) isn't valid: “name” has to stay “\(name)”") }
             return config
         } catch let error as DecodingError {
-            throw BackupError("\(configPath(name)) isn't valid: \(error)")
+            throw BackupError("\(configPath(name)) isn't valid: \(Self.explain(error))")
+        }
+    }
+
+    /// People edit this file by hand, so this says where the mistake is.
+    private static func explain(_ error: DecodingError) -> String {
+        func name(_ path: [CodingKey]) -> String { "“\(path.filter { $0.intValue == nil }.map(\.stringValue).joined(separator: ", "))”" }
+        switch error {
+        case .keyNotFound(let key, let c): return "\(name(c.codingPath + [key])) is missing"
+        case .typeMismatch(_, let c), .valueNotFound(_, let c), .dataCorrupted(let c):
+            if !c.codingPath.isEmpty { return "\(name(c.codingPath)) has a wrong value" }
+            return (c.underlyingError as NSError?)?.userInfo[NSDebugDescriptionErrorKey] as? String ?? c.debugDescription
+        @unknown default: return "\(error)"
         }
     }
 

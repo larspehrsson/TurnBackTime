@@ -56,6 +56,13 @@ extension Repository {
     /// catalog is still complete itself.
     var isMoved: Bool { Disk.exists(movedCatalog) && ((try? catalog.base()) ?? nil) == nil }
 
+    /// Whether anything is only on this Mac until it is copied to the drive. Asked every five minutes,
+    /// so without a folder for it, which is nearly always, nothing is opened.
+    static func isWaiting(_ config: BackupConfig, _ home: Home) -> Bool {
+        guard Disk.exists(home.folder(config.name) + "/waiting"), let repo = try? Repository(config, home: home) else { return false }
+        return ((try? repo.catalog.base()) ?? nil) != nil || repo.isMoved
+    }
+
     /// How much waits on this Mac to be copied to the drive.
     public func waitingBytes() throws -> Int64 { try waitingBytes(catalog) }
 
@@ -85,7 +92,9 @@ extension Repository {
         let copies = (try? Disk.status(WaitingCopies.path(waitingFolder)).st_size) ?? 0
         let left = Int64(config.offlineLimit) * 1_000_000_000 - (try waitingBytes()) - copies
         let disk = try Self.diskForTests ?? disk()
-        return max(0, min(left, disk.free - disk.total / 10))
+        let room = disk.free - disk.total / 10
+        isDiskFull = room < left
+        return max(0, min(left, room))
     }
 
     private func disk() throws -> (free: Int64, total: Int64) {

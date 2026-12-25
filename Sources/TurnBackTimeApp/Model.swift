@@ -79,7 +79,9 @@ final class AppModel: ObservableObject {
 
     /// Makes macOS run the schedule, or stop doing that, after a change in the settings.
     func updateAgent() {
-        do { try ScheduleAgent.update(home, needed: backups.contains { $0.config.needsAgent }) { [weak self] in self?.lookForBlocks() } } catch {
+        // One with a mistake in its settings isn't in the list. The schedule tells about that.
+        let isIncomplete = home.names().contains { name in !backups.contains { $0.name == name } }
+        do { try ScheduleAgent.update(home, needed: isIncomplete || backups.contains { $0.config.needsAgent(isShared: !$0.others.isEmpty) }) { [weak self] in self?.lookForBlocks() } } catch {
             // Without a schedule, it is only about reminders. The Backup tab says that they don't work.
             if backups.contains(where: { $0.config.hasSchedule }) {
                 message = Message(title: "The schedule can't be turned on", text: "macOS says: \(error.localizedDescription)\n\nMoving TurnBackTime to the Applications folder may help.")
@@ -189,6 +191,8 @@ final class BackupModel: ObservableObject, Identifiable {
     @Published private(set) var noPlace: String?
     /// When each of them last made a complete backup, as far as this Mac knows.
     @Published private(set) var othersLastRun: [Int64: Date] = [:]
+    /// Which of them were too long without one, at the time of this Mac's own last backup.
+    @Published private(set) var lateOthers: Set<Int64> = []
     /// Whose files the Recovery tab shows. Nil for this Mac.
     @Published var viewing: Int64? { didSet { if viewing != oldValue { browse(); generation += 1 } } }
     @Published private(set) var browsedRuns: [RunInfo] = []
@@ -230,7 +234,7 @@ final class BackupModel: ObservableObject, Identifiable {
 
     /// What is wrong when there was no complete backup for too long.
     func lateness(_ now: Date = Date()) -> String? {
-        guard let days = config.daysLate(since: home.lastOnTheDrive(name, activity), now) else { return nil }
+        guard let days = config.daysLate(since: home.lastOnTheDrive(name, activity, now), now) else { return nil }
         let time = Format.count(days, "day")
         guard let last = lastSuccess else { return "Not backed up yet, for \(time)" }
         return last.offline == true ? "Nothing copied to the drive for \(time)" : "Not backed up for \(time)"
@@ -364,7 +368,9 @@ final class BackupModel: ObservableObject, Identifiable {
         runs = (try? repo.completeRuns()) ?? []
         others = (try? repo.others()) ?? []
         noPlace = (try? repo.noPlace())??.description
-        othersLastRun = Dictionary(uniqueKeysWithValues: ((try? repo.othersLastRun()) ?? []).map { ($0.computer.id, $0.last) })
+        let lastRuns = (try? repo.othersLastRun()) ?? [], known = home.lastOnTheDrive(name, activity)
+        othersLastRun = Dictionary(uniqueKeysWithValues: lastRuns.filter(\.isComplete).map { ($0.computer.id, $0.last) })
+        lateOthers = Set(lastRuns.filter { $0.computer.daysLate(since: $0.last, known) != nil }.map(\.computer.id))
         if let viewing, !others.contains(where: { $0.id == viewing }) { self.viewing = nil }
         browse()
         generation += 1

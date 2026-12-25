@@ -43,7 +43,7 @@ struct LogEntry: Identifiable {
     var summary: String {
         let a = activity
         if let c = a.cleanup { return Self.describe(c, a) }
-        if a.cause == .unreachable { return "Waiting for the drive" }
+        if a.cause == .unreachable { return "No connection to the drive" }
         if a.cause == .busy { return "Waiting for another computer" }
         if !a.cancelled, let error = a.error { return error.split(separator: "\n").first.map(String.init) ?? "Failed" }
         var parts: [String] = []

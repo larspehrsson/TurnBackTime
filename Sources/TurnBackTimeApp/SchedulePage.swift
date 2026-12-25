@@ -52,7 +52,7 @@ struct SchedulePage: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            if config.needsAgent, model.blocked != Blocked() { BlockedSection(blocked: model.blocked, hasSchedule: config.hasSchedule) }
+            if config.needsAgent(isShared: isShared), model.blocked != Blocked() { BlockedSection(blocked: model.blocked, hasSchedule: config.hasSchedule) }
             if schedule != nil {
                 Section {
                     Toggle("Don't start on battery power", isOn: shown.onlyOnPower)
@@ -63,13 +63,13 @@ struct SchedulePage: View {
                         Picker("Wait first", selection: shown.retryMinutes) { ForEach([5, 10, 30, 60], id: \.self) { Text(Format.count($0, "minute")).tag($0) } }
                     }
                 } header: { Text("If a backup fails") } footer: {
-                    Text("You get a notification when it stops trying.").foregroundStyle(.secondary)
+                    Text("You get a notification when it still fails after that.").foregroundStyle(.secondary)
                 }
             }
             Section {
                 Toggle("When there is no complete backup", isOn: Binding(get: { config.remindDays > 0 }, set: { config.remindDays = $0 ? 3 : 0 }))
                 if config.remindDays > 0 { NumberField(title: "After", unit: "day", value: $config.remindDays, range: 1...365) }
-                if isShared && schedule != nil { Toggle("When another computer has made none for a week", isOn: $config.watchOthers) }
+                if isShared { Toggle("When another computer has made none for a week", isOn: $config.watchOthers) }
             } header: { Text("Remind me") } footer: {
                 Text("You get a notification once a day until it is solved.").foregroundStyle(.secondary)
             }

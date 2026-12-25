@@ -128,17 +128,18 @@ public final class Backup {
                            progress: @escaping (BackupReport) -> Void = { _ in }) throws -> BackupReport {
         let backup = Backup(repo, dryRun: dryRun, cancelled: cancelled, progress: progress)
         if dryRun { return try backup.perform(away: nil, log: log) }
-        var activity = Activity(started: Date(), finished: Date())
+        var activity = Activity(started: Date(), finished: Date()), isRefused = false
         defer {
-            // Trying every five minutes while another computer is busy is one entry, not many.
-            if activity.cause != .busy || repo.home.activities(repo.config.name).last?.cause != .busy { repo.home.add(activity, to: repo.config.name) }
+            // Trying every five minutes while another computer is busy, or the drive comes and goes, is one entry, not many.
+            let isAgain = (activity.cause == .busy || activity.cause == .unreachable) && repo.home.activities(repo.config.name).last?.cause == activity.cause
+            if !isAgain, !isRefused { repo.home.add(activity, to: repo.config.name) }
         }
         func fill() {
             activity.finished = Date()
             if repo.isOffline { activity.offline = true }
             if backup.report.renamedFiles > 0 { activity.renamedFiles = backup.report.renamedFiles }
             if backup.report.waitingFiles > 0 {
-                activity.waitingFiles = backup.report.waitingFiles
+                (activity.waitingFiles, activity.diskFull) = (backup.report.waitingFiles, repo.isDiskFull)
                 activity.waitingPaths = Array(backup.report.waitingPaths.prefix(Activity.mostPaths))
             }
         }
@@ -154,6 +155,9 @@ public final class Backup {
             activity.cancelled = error is Cancelled
             if activity.cancelled { activity.cause = cause() ?? .stopped }
             if error is Repository.Busy { activity.cause = .busy }
+            // Another process on this Mac has it now. That is no attempt.
+            isRefused = error is Repository.BusyHere
+            if activity.cause == nil, repo.wentAway(error) { activity.cause = .unreachable }
             fill()
             throw error
         }

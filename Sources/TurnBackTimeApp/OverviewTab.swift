@@ -12,7 +12,7 @@ struct OverviewTab: View {
 
     var body: some View {
         Form {
-            if backup.config.needsAgent, model.blocked != Blocked() { BlockedSection(blocked: model.blocked, hasSchedule: backup.config.hasSchedule) }
+            if backup.config.needsAgent(isShared: !backup.others.isEmpty), model.blocked != Blocked() { BlockedSection(blocked: model.blocked, hasSchedule: backup.config.hasSchedule) }
             Section {
                 WhatList(lines: lines, open: $open)
                 LabeledContent("Symbolic links", value: backup.config.followLinks ? "Followed" : "Not followed")
@@ -47,7 +47,7 @@ struct OverviewTab: View {
                     }
                 }
                 if let last = backup.activity.first, let n = last.waitingFiles {
-                    LabeledContent("Not backed up yet", value: "\(Format.count(n, "file")) too large to wait on this Mac")
+                    LabeledContent("Not backed up yet", value: "\(Format.count(n, "file")), because \(last.whyNoRoom(backup.config))")
                 }
                 LabeledContent("Without the drive", value: backup.config.offline ? "Backs up to this Mac, up to \(backup.config.offlineLimit) GB" : "Waits for the drive")
                 if backup.share != nil {
@@ -81,10 +81,9 @@ struct OverviewTab: View {
     }
 
     private func other(_ c: Computer) -> some View {
-        let last = backup.othersLastRun[c.id], isLate = last.flatMap { c.daysLate(since: $0) } != nil
-        return HStack(spacing: 5) {
-            if isLate { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
-            Text(c.name + (last.map { ", last backup \(Format.dateInText($0))" } ?? ", no backup yet"))
+        HStack(spacing: 5) {
+            if backup.lateOthers.contains(c.id) { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+            Text(c.name + (backup.othersLastRun[c.id].map { ", last backup \(Format.dateInText($0))" } ?? ", no backup yet"))
         }
         .help("As of this Mac's own last backup")
     }
