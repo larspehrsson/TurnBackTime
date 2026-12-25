@@ -89,7 +89,10 @@ struct OverviewTab: View {
     }
 
     private var leftOut: String {
-        (backup.config.skipRegenerable ? "Folders that can be recreated, and " : "") + Format.count(backup.config.exclude.count, "pattern")
+        let c = backup.config
+        let kinds = (c.skipRegenerable ? ["folders that can be recreated"] : []) + (c.useGitignore ? ["what .gitignore files say"] : [])
+        let all = (kinds + [(kinds.isEmpty ? "" : "and ") + Format.count(c.exclude.count, "pattern")]).joined(separator: ", ")
+        return all.prefix(1).uppercased() + all.dropFirst()
     }
 
     static func short(_ path: String) -> String { (path as NSString).abbreviatingWithTildeInPath }
@@ -191,14 +194,10 @@ private struct ExclusionsPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Leave out folders that can be recreated")
-                Spacer()
-                Toggle("Leave out folders that can be recreated", isOn: $config.skipRegenerable).toggleStyle(.switch).controlSize(.mini).labelsHidden()
-            }
-            .padding(10)
-            .background(box)
+            toggle("Leave out folders that can be recreated", $config.skipRegenerable)
             note("Such as node_modules, vendor, target and build, but only next to a project file that can recreate them, like package.json or Cargo.toml.")
+            toggle("Leave out what .gitignore files say", $config.useGitignore).padding(.top, 6)
+            note("Only in git repositories. That can include files that are nowhere else, like passwords in .env. Add !.env to the patterns to keep those.")
             HStack {
                 Text("Patterns").font(.headline)
                 Spacer()
@@ -219,6 +218,16 @@ private struct ExclusionsPage: View {
             note("Developer folders are matched by name, wherever they are. Remove a line to keep those folders.")
         }
         .padding(20)
+    }
+
+    private func toggle(_ title: String, _ isOn: Binding<Bool>) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Toggle(title, isOn: isOn).toggleStyle(.switch).controlSize(.mini).labelsHidden()
+        }
+        .padding(10)
+        .background(box)
     }
 
     private var box: some View { RoundedRectangle(cornerRadius: 10).fill(.quinary.opacity(0.6)) }

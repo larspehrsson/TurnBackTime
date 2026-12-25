@@ -12,19 +12,24 @@ extension BackupConfig {
     public func coverage(of path: String) -> Coverage {
         let path = Disk.settle(path)
         guard let source = sources.first(where: { $0 == path || $0 == "/" || path.hasPrefix($0 + "/") }) else { return .outside }
-        let patterns = ExcludePatterns(exclude)
-        var here = source, relative = ""
+        var rules = FolderRules(exclude: exclude, useGitignore: useGitignore), here = source
         for name in path.dropFirst(source.count).split(separator: "/").map(String.init) {
             let parent = here
             here = Disk.join(here, name)
-            relative = relative.isEmpty ? name : relative + "/" + name
+            let siblings = useGitignore || skipRegenerable ? Set((try? Disk.list(parent)) ?? []) : []
+            rules = rules.reading(parent, names: siblings)
             var s = stat()
             let isFolder = here != path || lstat(here, &s) == 0 && s.kind == S_IFDIR
             if excludedPaths.contains(here) { return .leftOut("“\(name)” is unticked in the folders of this backup") }
-            if patterns.excludes(relative, isFolder: isFolder) { return .leftOut("“\(name)” matches one of the exclusions") }
-            if isFolder && skipRegenerable && Regenerable.matches(name, at: here, siblings: Set((try? Disk.list(parent)) ?? [])) {
+            switch rules.leavesOut(name, isFolder: isFolder) {
+            case .pattern: return .leftOut("“\(name)” matches one of the exclusions")
+            case .gitignore(let folder): return .leftOut("“\(name)” is ignored by the .gitignore in “\((folder as NSString).lastPathComponent)”")
+            case nil: break
+            }
+            if isFolder && skipRegenerable && Regenerable.matches(name, at: here, siblings: siblings) {
                 return .leftOut("“\(name)” is a folder that can be recreated")
             }
+            rules = rules.inside(name)
         }
         return .included
     }

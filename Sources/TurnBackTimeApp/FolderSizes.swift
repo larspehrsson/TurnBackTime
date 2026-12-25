@@ -7,10 +7,11 @@ final class FolderSizes: ObservableObject {
     struct Rules: Equatable {
         var exclude: [String]
         var skipRegenerable: Bool
+        var useGitignore: Bool
         /// What is in the backup already. macOS has nothing to ask about it any more.
         var sources: [String]
 
-        init(_ config: BackupConfig) { (exclude, skipRegenerable, sources) = (config.exclude, config.skipRegenerable, config.sources) }
+        init(_ config: BackupConfig) { (exclude, skipRegenerable, useGitignore, sources) = (config.exclude, config.skipRegenerable, config.useGitignore, config.sources) }
     }
 
     @Published private(set) var known: [String: DiskSizes.Size] = [:]
@@ -118,15 +119,15 @@ final class FolderSizes: ObservableObject {
 
     private func disk() -> DiskSizes {
         let home = home, opened = opened, sources = rules.sources
-        return DiskSizes(exclude: rules.exclude, skipRegenerable: rules.skipRegenerable, avoid: seesEverything ? { _ in false } : { Self.asks($0, home: home, opened: opened, sources: sources) })
+        return DiskSizes(exclude: rules.exclude, skipRegenerable: rules.skipRegenerable, useGitignore: rules.useGitignore,
+                         avoid: seesEverything ? { _ in false } : { Self.asks($0, home: home, opened: opened, sources: sources) })
     }
 
     private func measure(_ path: String) {
-        // As far as the patterns go, it is what it would be in the backup.
-        let source = rules.sources.first { path.hasPrefix($0 + "/") }
-        let relative = source.map { String(path.dropFirst($0.count + 1)) } ?? "", disk = disk()
+        // As far as the exclusions go, it is what it would be in the backup.
+        let source = rules.sources.first { path.hasPrefix($0 + "/") }, disk = disk()
         run(path) { [weak self] operation in
-            disk.measure(path, relative: relative, depth: Self.depth, cancelled: { operation.isCancelled }) { self?.add($0, $1) }
+            disk.measure(path, in: source, depth: Self.depth, cancelled: { operation.isCancelled }) { self?.add($0, $1) }
             DispatchQueue.main.async { if self?.isDone(operation, path) == true { self?.show() } }
         }
     }

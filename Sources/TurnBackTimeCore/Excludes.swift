@@ -12,9 +12,17 @@ struct ExcludePatterns {
 
     private var patterns: [Pattern] = []
 
-    init(_ lines: [String]) {
+    init(_ lines: [String]) { self.init(lines: lines.map { Array($0.utf8) }) }
+
+    /// The contents of a .gitignore file.
+    init(file: Data) {
+        let mark: [UInt8] = [0xEF, 0xBB, 0xBF]  // some Windows editors start a file with it
+        self.init(lines: (file.starts(with: mark) ? file.dropFirst(3) : file).split(separator: 10).map(Array.init))
+    }
+
+    private init(lines: [[UInt8]]) {
         for line in lines {
-            var p = Array(line.utf8)
+            var p = line
             if p.last == 13 { p.removeLast() }
             while p.last == 32 && !(p.count >= 2 && p[p.count - 2] == 92) { p.removeLast() }
             if p.isEmpty || p[0] == 35 { continue }  // "#"
@@ -26,7 +34,9 @@ struct ExcludePatterns {
             if p.first == 47 { p.removeFirst() }
             guard !p.isEmpty else { continue }
             // To git, more than two stars are the same as two.
-            let parts = p.split(separator: 47).map { $0.count > 2 && $0.allSatisfy { $0 == 42 } ? Self.doubleStar : Array($0) }
+            var parts = p.split(separator: 47).map { $0.count > 2 && $0.allSatisfy { $0 == 42 } ? Self.doubleStar : Array($0) }
+            // Nor do several in a row mean more than one.
+            for i in parts.indices.dropFirst().reversed() where parts[i] == Self.doubleStar && parts[i - 1] == Self.doubleStar { parts.remove(at: i) }
             patterns.append(Pattern(parts: parts, negated: negated, folderOnly: folderOnly, anchored: anchored))
         }
     }
@@ -34,27 +44,39 @@ struct ExcludePatterns {
     /// `path` is relative to the source folder. As in git, nothing inside an excluded folder
     /// is looked at, so it can't be brought back with `!`.
     func excludes(_ path: String, isFolder: Bool) -> Bool {
-        guard !patterns.isEmpty else { return false }
-        let parts = path.utf8.split(separator: 47).map(Array.init)
-        guard let name = parts.last else { return false }
+        decides(path.utf8.split(separator: 47).map(Array.init)[...], isFolder: isFolder) ?? false
+    }
+
+    /// Whether these patterns leave it out or, with `!`, keep it. Nil when none of them is about it.
+    func decides(_ path: ArraySlice<[UInt8]>, isFolder: Bool) -> Bool? {
+        guard let name = path.last else { return nil }
         for p in patterns.reversed() where isFolder || !p.folderOnly {
-            let hit = p.anchored ? Self.match(p.parts[...], parts[...]) : Self.match(p.parts[0][...], name[...])
+            let hit = p.anchored ? Self.match(p.parts, path) : Self.match(p.parts[0][...], name[...])
             if hit { return !p.negated }
         }
-        return false
+        return nil
     }
 
     private static let doubleStar: [UInt8] = [42, 42]
 
-    private static func match(_ pattern: ArraySlice<[UInt8]>, _ path: ArraySlice<[UInt8]>) -> Bool {
-        guard let first = pattern.first else { return path.isEmpty }
-        if first == doubleStar {
-            let rest = pattern.dropFirst()
-            if rest.isEmpty { return !path.isEmpty }
-            return (0...path.count).contains { match(rest, path.dropFirst($0)) }
+    /// Only goes back to the last "**", so that a pattern from somewhere else can't keep a backup busy.
+    private static func match(_ pattern: [[UInt8]], _ path: ArraySlice<[UInt8]>) -> Bool {
+        var p = 0, n = path.startIndex
+        var star: Int?, retry = n
+        while n < path.endIndex {
+            if p < pattern.count {
+                if pattern[p] == doubleStar {
+                    star = p; retry = n; p += 1
+                    continue
+                }
+                if match(pattern[p][...], path[n][...]) { p += 1; n += 1; continue }
+            }
+            guard let s = star else { return false }
+            retry += 1
+            p = s + 1
+            n = retry
         }
-        guard let part = path.first, match(first[...], part[...]) else { return false }
-        return match(pattern.dropFirst(), path.dropFirst())
+        return p == pattern.count
     }
 
     /// Matches one name against *, ?, [a-z] and backslash escapes.
@@ -109,6 +131,83 @@ struct ExcludePatterns {
             return hit != negated ? i + 1 : nil
         default: return pattern[p] == c ? p + 1 : nil
         }
+    }
+}
+
+/// What the patterns of a backup leave out of one folder and, if it uses them, the .gitignore files in
+/// that folder and the ones it is in. Those only count in a git repository.
+struct FolderRules {
+    enum Reason: Equatable {
+        case pattern
+        /// With the folder that the file is in.
+        case gitignore(String)
+    }
+
+    /// Someone who keeps their settings in git can have a repository here with "*" in its .gitignore. That
+    /// would leave out nearly everything.
+    static var home = NSHomeDirectory()
+
+    private let patterns: ExcludePatterns
+    private var useGitignore: Bool
+    private var isInRepository = false
+    private var path: [[UInt8]] = []
+    /// `depth` is how many folders of `path` lead to the one that the file is in.
+    private var files: [(patterns: ExcludePatterns, depth: Int, folder: String)] = []
+
+    /// For a source. The folders that it is in don't count: someone chose this one.
+    init(exclude: [String], useGitignore: Bool) {
+        patterns = ExcludePatterns(exclude)
+        self.useGitignore = useGitignore
+    }
+
+    /// Adds the .gitignore of this folder. `names` is everything in it.
+    func reading(_ folder: String, names: Set<String>) -> FolderRules {
+        guard useGitignore else { return self }
+        var new = self
+        // A repository in another one has its own rules.
+        if names.contains(".git") { (new.isInRepository, new.files) = (true, []) }
+        if new.isInRepository, names.contains(".gitignore"), folder != Self.home, let rules = Self.load(Disk.join(folder, ".gitignore")) {
+            new.files.append((rules, path.count, folder))
+        }
+        return new
+    }
+
+    func inside(_ name: String) -> FolderRules {
+        var new = self
+        new.path.append(Array(name.utf8))
+        // What is in there belongs to git. A branch can be called "build", and "logs" isn't a log.
+        if name == ".git" { (new.useGitignore, new.files) = (false, []) }
+        return new
+    }
+
+    /// The rules in a folder that is somewhere in `source`, with everything on the way there.
+    func inside(_ folder: String, of source: String) -> FolderRules {
+        var rules = self, here = source
+        for name in folder.dropFirst(source.count).split(separator: "/").map(String.init) {
+            if useGitignore { rules = rules.reading(here, names: Set([".git", ".gitignore"].filter { Disk.exists(Disk.join(here, $0)) })) }
+            rules = rules.inside(name)
+            here = Disk.join(here, name)
+        }
+        return rules
+    }
+
+    /// Why something in this folder is left out, or nil when it isn't. A pattern of the backup counts
+    /// for more than any .gitignore, so "!.env" keeps those.
+    func leavesOut(_ name: String, isFolder: Bool) -> Reason? {
+        let path = path + [Array(name.utf8)]
+        if let isOut = patterns.decides(path[...], isFolder: isFolder) { return isOut ? .pattern : nil }
+        if name == ".git" { return nil }
+        for file in files.reversed() {
+            if let isOut = file.patterns.decides(path[file.depth...], isFolder: isFolder) { return isOut ? .gitignore(file.folder) : nil }
+        }
+        return nil
+    }
+
+    /// As git, this doesn't follow a link. When it can't be read, nothing is left out because of it.
+    private static func load(_ path: String) -> ExcludePatterns? {
+        guard let s = try? Disk.status(path), s.kind == S_IFREG, !s.isCloudOnly, s.st_size <= 10 << 20,
+            let file = try? File(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK), let data = try? file.read(at: 0, count: Int(s.st_size)) else { return nil }
+        return ExcludePatterns(file: data)
     }
 }
 

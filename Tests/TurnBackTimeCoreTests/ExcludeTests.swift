@@ -77,7 +77,103 @@ final class ExcludeTests: XCTestCase {
         rounds(40) { _ in try self.compareWithGit() }
     }
 
-    private func compareWithGit() throws {
+    /// The same with .gitignore files in several folders.
+    func testGitignoreAgreesWithGit() throws {
+        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/git") else { throw XCTSkip("git isn't installed") }
+        rounds(40) { _ in try self.compareWithGit(files: true) }
+    }
+
+    /// In a backup, in the sizes of the folder picker, and in what Finder is told.
+    func testGitignore() throws {
+        let s = try Sandbox()
+        let kept = ["app/.gitignore", "app/.git/logs/HEAD", "app/.git/refs/heads/build/one", "app/.git/HEAD", "app/main.c", "app/keep.log", "app/.env", "app/sub/.gitignore",
+                    "app/sub/build/kept", "app/module/.git", "app/module/x.log", "app/docs/top", "loose/.gitignore", "loose/a", "loose/app/.gitignore", "loose/app/a", "other.log"]
+        let left = ["app/a.log", "app/build/out", "app/build/deep/.env", "app/sub/b.log", "app/sub/secret", "app/top", "app/venv/.gitignore", "app/venv/lib"]
+        for f in kept + left { try s.write(f, f) }
+        try s.write("app/.gitignore", "\u{FEFF}*.log\r\n!keep.log\r\nbuild/\r\n.env\r\n/top\r\n.git\r\n")
+        try s.write("app/sub/.gitignore", "!build/\nsecret")
+        try s.write("app/venv/.gitignore", "*\n")
+        for f in ["loose", "loose/app"] { try s.write(f + "/.gitignore", "a") }  // no repository
+        _ = try s.create()
+        XCTAssertFalse(s.config.useGitignore)
+        func backedUp() throws -> Set<String> {
+            let repo = try s.open()
+            return Set((kept + left).filter { repo.present(at: s.source + "/" + $0) != nil })
+        }
+        try s.backup()
+        XCTAssertEqual(try backedUp(), Set(kept + left), "off unless someone turns it on")
+
+        s.config.useGitignore = true
+        s.config.exclude = ["!.env"]
+        try s.home.save(s.config)
+        let report = try s.backup()
+        XCTAssertEqual(try backedUp(), Set(kept))
+        XCTAssertEqual(Set(report.ignored.map { String($0.dropFirst(s.source.count + 1)) }),
+                       ["app/a.log", "app/build", "app/sub/b.log", "app/sub/secret", "app/top", "app/venv/.gitignore", "app/venv/lib"])
+        XCTAssertEqual(report.warnings, [])
+
+        let sizes = DiskSizes(exclude: s.config.exclude, skipRegenerable: true, useGitignore: true)
+        var found: [String: DiskSizes.Size] = [:]
+        let bytes = try kept.reduce(0) { $0 + (try Disk.status(s.source + "/" + $1).st_size) }
+        XCTAssertEqual(sizes.measure(s.source, depth: 3, cancelled: { false }) { found[$0] = $1 }, .init(bytes: bytes))
+        XCTAssertEqual(found[s.source + "/app/build"], .init(isExcluded: true))
+        // Measured on its own, the rules from above it still count.
+        let sub = s.source + "/app/sub"
+        XCTAssertEqual(sizes.measure(sub, in: s.source, depth: 0, cancelled: { false }) { _, _ in }, found[sub])
+        XCTAssertGreaterThan(try XCTUnwrap(sizes.measure(sub, depth: 0, cancelled: { false }) { _, _ in }).bytes, try XCTUnwrap(found[sub]).bytes)
+
+        for f in kept { XCTAssertEqual(s.config.coverage(of: s.source + "/" + f), .included, f) }
+        for f in left { XCTAssertNotEqual(s.config.coverage(of: s.source + "/" + f), .included, f) }
+        XCTAssertEqual(s.config.coverage(of: sub + "/b.log"), .leftOut("“b.log” is ignored by the .gitignore in “app”"))
+    }
+
+    /// Someone who keeps their settings in git can have "*" there.
+    func testGitignoreOfTheHomeFolder() throws {
+        let s = try Sandbox()
+        FolderRules.home = s.source
+        defer { FolderRules.home = NSHomeDirectory() }
+        for f in [".git/HEAD", "letter", "app/x", "app/y"] { try s.write(f, f) }
+        try s.write(".gitignore", "*")
+        try s.write("app/.gitignore", "y")
+        s.config.useGitignore = true
+        _ = try s.create()
+        XCTAssertEqual(try s.backup().ignored, [s.source + "/app/y"])
+        XCTAssertNotNil(try s.open().present(at: s.source + "/letter"))
+    }
+
+    /// One that can't be used leaves nothing out, and isn't waited for.
+    func testStrangeGitignore() throws {
+        let s = try Sandbox()
+        try s.write(".git/HEAD", "")
+        try s.write("rules", "x")
+        for f in ["link", "folder", "pipe", "closed", "strange"] { try s.write(f + "/x", f) }
+        symlink("../rules", s.source + "/link/.gitignore")
+        mkdir(s.source + "/folder/.gitignore", 0o755)
+        mkfifo(s.source + "/pipe/.gitignore", 0o644)
+        try s.write("closed/.gitignore", "x")
+        chmod(s.source + "/closed/.gitignore", 0)
+        try Data([0xFF, 0xFE, 0, 10, 47, 10, 33, 10, 91, 10, 92]).write(to: URL(fileURLWithPath: s.source + "/strange/.gitignore"))
+        s.config.useGitignore = true
+        _ = try s.create()
+        let report = try s.backup()
+        XCTAssertEqual(report.ignored, [])
+        XCTAssertEqual(report.warnings.count, 1, "\(report.warnings)")  // that one file can't be backed up
+        for f in ["link", "folder", "pipe", "closed", "strange"] { XCTAssertNotNil(try s.open().present(at: s.source + "/\(f)/x"), f) }
+    }
+
+    /// Such patterns can come with anybody's project.
+    func testPatternThatTakesLong() {
+        let deep = Array(repeating: "a", count: 400).joined(separator: "/")
+        let p = ExcludePatterns([Array(repeating: "**/a", count: 60).joined(separator: "/") + "/b", String(repeating: "**/", count: 80) + "c", "a/**/**", "x/**/**/y"])
+        let start = Date()
+        XCTAssertFalse(p.excludes("z/" + deep, isFolder: false))
+        XCTAssertTrue(p.excludes(deep, isFolder: false))
+        XCTAssertFalse(p.excludes("a", isFolder: true))
+        XCTAssertTrue(p.excludes("x/y", isFolder: false))
+        XCTAssertLessThan(-start.timeIntervalSinceNow, 2)
+    }
+
+    private func compareWithGit(files: Bool = false) throws {
         var rng = SystemRandomNumberGenerator()
         let names = ["a", "b", "ab", "abc", "a.b", "x-1", "[a]", "a b", "!a", "#b"]
         let bits = ["a", "b", "c", "*", "?", "**", "[ab]", "[!a]", "[a-c]", ".", "\\*", "\\[", " ", "x-1", "#", "!"]
@@ -89,28 +185,36 @@ final class ExcludeTests: XCTestCase {
                 let path = (0..<Int.random(in: 1...4, using: &rng)).map { _ in names.randomElement(using: &rng)! }.joined(separator: "/")
                 try? s.write(path, "x")
             }
-            let patterns = (0..<Int.random(in: 1...6, using: &rng)).map { _ -> String in
+            func random() -> [String] { (0..<Int.random(in: 1...6, using: &rng)).map { _ -> String in
                 let parts = (0..<Int.random(in: 1...3, using: &rng)).map { _ in
                     (0..<Int.random(in: 1...3, using: &rng)).map { _ in bits.randomElement(using: &rng)! }.joined()
                 }
                 return (Int.random(in: 0..<4, using: &rng) == 0 ? "!" : "") + (Int.random(in: 0..<5, using: &rng) == 0 ? "/" : "")
                     + parts.joined(separator: "/") + (Int.random(in: 0..<5, using: &rng) == 0 ? "/" : "")
+            } }
+            let patterns = files ? [] : random()
+            var written: [String: [String]] = [:]
+            for folder in files ? ["", "a", "b", "ab", "a/b", "a/a", "b/a/ab"] : [] where folder.isEmpty || Int.random(in: 0..<3, using: &rng) > 0 {
+                guard (try? Disk.status(s.source + "/" + folder).kind) == S_IFDIR else { continue }
+                written[folder] = random()
+                try s.write((folder.isEmpty ? "" : folder + "/") + ".gitignore", written[folder]!.joined(separator: "\n"))
             }
             try Data(patterns.joined(separator: "\n").utf8).write(to: URL(fileURLWithPath: s.source + "/.git/info/exclude"))
             let git = Set(try Sandbox.shell("/usr/bin/git", "-C", s.source, "-c", "core.excludesFile=/dev/null", "ls-files", "-o", "-z", "--exclude-standard")
                 .split(separator: "\0").map(String.init))
-            let mine = ExcludePatterns(patterns)
             var kept: Set<String> = []
-            func visit(_ relative: String) throws {
-                for n in try Disk.list(s.source + "/" + relative) where !(relative.isEmpty && n == ".git") {
+            func visit(_ relative: String, _ rules: FolderRules) throws {
+                let path = relative.isEmpty ? s.source : s.source + "/" + relative, names = try Disk.list(path)
+                let rules = rules.reading(path, names: Set(names))
+                for n in names where !(relative.isEmpty && n == ".git") {
                     let r = relative.isEmpty ? n : relative + "/" + n
                     let folder = try Disk.status(s.source + "/" + r).kind == S_IFDIR
-                    if mine.excludes(r, isFolder: folder) { continue }
-                    if folder { try visit(r) } else { kept.insert(r) }
+                    if rules.leavesOut(n, isFolder: folder) != nil { continue }
+                    if folder { try visit(r, rules.inside(n)) } else { kept.insert(r) }
                 }
             }
-            try visit("")
-            XCTAssertEqual(kept, git, "patterns \(patterns): only here \(kept.subtracting(git).sorted()), only git \(git.subtracting(kept).sorted())")
+            try visit("", FolderRules(exclude: patterns, useGitignore: files))
+            XCTAssertEqual(kept, git, "patterns \(patterns) \(written): only here \(kept.subtracting(git).sorted()), only git \(git.subtracting(kept).sorted())")
         }
     }
 }

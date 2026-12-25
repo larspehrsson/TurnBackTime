@@ -24,28 +24,31 @@ public struct DiskSizes {
         public var excluded: [String] = []
     }
 
-    private let patterns: ExcludePatterns
+    private let rules: FolderRules
     private let skipRegenerable: Bool
     /// Folders that aren't looked into, because macOS would ask the user about them.
     private let avoid: (String) -> Bool
 
-    public init(exclude: [String], skipRegenerable: Bool, avoid: @escaping (String) -> Bool = { _ in false }) {
-        patterns = ExcludePatterns(exclude)
+    public init(exclude: [String], skipRegenerable: Bool, useGitignore: Bool = false, avoid: @escaping (String) -> Bool = { _ in false }) {
+        rules = FolderRules(exclude: exclude, useGitignore: useGitignore)
         self.skipRegenerable = skipRegenerable
         self.avoid = avoid
     }
 
-    /// `relative` is the path as the patterns see it. Nil when the folder can't be read.
-    public func contents(of folder: String, relative: String = "") -> Contents? {
+    /// Nil when the folder can't be read.
+    public func contents(of folder: String) -> Contents? { contents(of: folder, rules)?.0 }
+
+    /// With the rules for the folders in it.
+    private func contents(of folder: String, _ rules: FolderRules) -> (Contents, FolderRules)? {
         guard let names = try? Disk.list(folder), let here = try? Disk.status(folder) else { return nil }
         var result = Contents()
-        let siblings = Set(names)
+        let siblings = Set(names), rules = rules.reading(folder, names: siblings)
         for name in names {
             let path = Disk.join(folder, name)
             guard let s = try? Disk.status(path), !s.isCloudOnly else { continue }
             let isFolder = s.kind == S_IFDIR
             guard isFolder || s.kind == S_IFREG else { continue }
-            let isExcluded = patterns.excludes(relative.isEmpty ? name : relative + "/" + name, isFolder: isFolder)
+            let isExcluded = rules.leavesOut(name, isFolder: isFolder) != nil
             if !isFolder {
                 if !isExcluded { result.files.bytes += s.st_size }
             } else if isExcluded || s.st_dev != here.st_dev || !avoid(path) && skipRegenerable && Regenerable.matches(name, at: path, siblings: siblings) {
@@ -54,22 +57,26 @@ public struct DiskSizes {
                 result.folders.append(path)
             }
         }
-        return result
+        return (result, rules)
     }
 
     /// Adds up everything in a folder. `found` gets the folders in it, down to `depth` levels, as soon
-    /// as they are known, and the folder itself last. Nil when it was cancelled.
+    /// as they are known, and the folder itself last. Nil when it was cancelled. Without a source that
+    /// it is in, the folder counts as one itself.
     @discardableResult
-    public func measure(_ folder: String, relative: String = "", depth: Int, cancelled: () -> Bool, found: (String, Size) -> Void) -> Size? {
+    public func measure(_ folder: String, in source: String? = nil, depth: Int, cancelled: () -> Bool, found: (String, Size) -> Void) -> Size? {
+        measure(folder, source.map { rules.inside(folder, of: $0) } ?? rules, depth: depth, cancelled: cancelled, found: found)
+    }
+
+    private func measure(_ folder: String, _ rules: FolderRules, depth: Int, cancelled: () -> Bool, found: (String, Size) -> Void) -> Size? {
         if cancelled() { return nil }
         var size = Size()
-        if avoid(folder) { size.isComplete = false } else if let contents = contents(of: folder, relative: relative) {
+        if avoid(folder) { size.isComplete = false } else if let (contents, rules) = contents(of: folder, rules) {
             size = contents.files
             if depth > 0 { contents.excluded.forEach { found($0, Size(isExcluded: true)) } }
             for path in contents.folders {
-                let name = (path as NSString).lastPathComponent
                 guard let inside = autoreleasepool(invoking: {
-                    measure(path, relative: relative.isEmpty ? name : relative + "/" + name, depth: depth - 1, cancelled: cancelled, found: found)
+                    measure(path, rules.inside((path as NSString).lastPathComponent), depth: depth - 1, cancelled: cancelled, found: found)
                 }) else { return nil }
                 size += inside
             }

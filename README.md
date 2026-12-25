@@ -156,6 +156,12 @@ possible, they say how old what this Mac knows is.
   or `debug` stay in the backup.
 - `skipRegenerable`: leave out `node_modules`, `vendor`, `target`, `build` and the like, but only when a
   project file such as `package.json` or `Cargo.toml` shows they can be recreated.
+- `useGitignore`: also leave out what the `.gitignore` files of git repositories say. Off unless you turn it on, because that
+  can include files that are nowhere else, such as `.env`, certificates and local settings. A pattern in `exclude` counts
+  for more, so `!.env` there keeps those, unless the folder they are in is left out itself. `backup --dry-run` shows what it
+  leaves out. The `.git` folder itself stays in the backup. Files that were added to git although a `.gitignore` names them are
+  left out too, so changes to those that aren't committed aren't backed up. Not used: a `.gitignore` directly in your home folder
+  or outside a repository, those above a source that is only a part of one, and lists that git has elsewhere.
 - `followLinks`: also back up what symbolic links point to. The link stays a link, and what it points to is backed up
   in its own place. Not followed: links to a folder they are in themselves, to network drives, to parts of macOS, and to
   anything you leave out.

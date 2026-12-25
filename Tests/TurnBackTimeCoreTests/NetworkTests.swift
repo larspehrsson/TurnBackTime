@@ -114,6 +114,7 @@ final class NetworkTests: XCTestCase {
         XCTAssertEqual(config, BackupConfig(name: "a", destination: "/x/a.turnbacktime", sources: ["/y"], exclude: []))
         XCTAssertNil(config.share)
         XCTAssertFalse(config.followLinks)
+        XCTAssertFalse(config.useGitignore)
         var new = config
         new.followLinks = true
         XCTAssertEqual(try JSON.decoder().decode(BackupConfig.self, from: JSON.encoder().encode(new)), new)

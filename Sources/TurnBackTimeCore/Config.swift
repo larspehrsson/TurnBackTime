@@ -14,6 +14,8 @@ public struct BackupConfig: Codable, Equatable {
     /// Skip node_modules, build output and the like, when the project file next to them shows
     /// that they can be recreated.
     public var skipRegenerable: Bool
+    /// Leave out what the .gitignore files of git repositories in the sources leave out.
+    public var useGitignore: Bool
     /// Back up what symbolic links point to as well. The link stays a link, and what it points
     /// to is backed up in its own place, so a restore puts everything back as it was.
     public var followLinks: Bool
@@ -39,7 +41,7 @@ public struct BackupConfig: Codable, Equatable {
     public static let defaultExcludes = [".DS_Store", ".Trash/", ".Spotlight-V100/", ".fseventsd/", ".TemporaryItems/"]
 
     public init(name: String, destination: String, sources: [String], excludedPaths: [String] = [], share: NetworkShare? = nil, exclude: [String] = defaultExcludes,
-                skipRegenerable: Bool = true, followLinks: Bool = false, schedule: Schedule? = nil, offline: Bool = true, offlineLimit: Int = 10, keepVersions: Int = 10, keepDays: Int = 30, keepDeletedDays: Int = 180,
+                skipRegenerable: Bool = true, useGitignore: Bool = false, followLinks: Bool = false, schedule: Schedule? = nil, offline: Bool = true, offlineLimit: Int = 10, keepVersions: Int = 10, keepDays: Int = 30, keepDeletedDays: Int = 180,
                 cleanupSchedule: Schedule? = nil, remindDays: Int = 3, watchOthers: Bool = true) {
         self.name = name
         self.destination = destination
@@ -48,6 +50,7 @@ public struct BackupConfig: Codable, Equatable {
         self.share = share
         self.exclude = exclude
         self.skipRegenerable = skipRegenerable
+        self.useGitignore = useGitignore
         self.followLinks = followLinks
         self.schedule = schedule
         self.offline = offline
@@ -89,6 +92,7 @@ extension BackupConfig {
                   share: try c.decodeIfPresent(NetworkShare.self, forKey: .share),
                   exclude: try c.decode([String].self, forKey: .exclude),
                   skipRegenerable: try c.decode(Bool.self, forKey: .skipRegenerable),
+                  useGitignore: try c.decodeIfPresent(Bool.self, forKey: .useGitignore) ?? false,
                   followLinks: try c.decodeIfPresent(Bool.self, forKey: .followLinks) ?? false,
                   schedule: try c.decodeIfPresent(Schedule.self, forKey: .schedule),
                   offline: try c.decodeIfPresent(Bool.self, forKey: .offline) ?? true,

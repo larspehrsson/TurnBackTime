@@ -14,6 +14,8 @@ public struct BackupReport {
     public var bytesStored: Int64 = 0
     /// Recreatable folders that were left out.
     public var skippedFolders: [String] = []
+    /// What was left out because of a .gitignore file.
+    public var ignored: [String] = []
     /// iCloud files whose contents aren't on this Mac.
     public var cloudOnly = 0
     /// Things that couldn't be backed up. Earlier versions of them are kept.
@@ -62,7 +64,8 @@ public final class Backup {
     private let dryRun: Bool
     private let show: (BackupReport) -> Void
     private let cancelled: () -> Bool
-    private let excludes: ExcludePatterns
+    /// For a source.
+    private let rules: FolderRules
     private let excludedPaths: Set<String>
     private var report = BackupReport()
     private var run: RunInfo
@@ -116,7 +119,7 @@ public final class Backup {
         self.dryRun = dryRun
         show = progress
         self.cancelled = cancelled
-        excludes = ExcludePatterns(config.exclude)
+        rules = FolderRules(exclude: config.exclude, useGitignore: config.useGitignore)
         excludedPaths = Set(config.excludedPaths)
         run = RunInfo(id: 0, started: Date(), finished: Date(), complete: false)
     }
@@ -301,11 +304,11 @@ public final class Backup {
             node = node < 0 ? -1 : try catalog.child(of: node, named: part) ?? newNode(node, part)
         }
         guard let name = parts.last else {
-            return try scanFolder("/", node: node, relative: "", device: info.st_dev)
+            return try scanFolder("/", node: node, rules: rules, device: info.st_dev)
         }
         let existing = node < 0 ? nil : try catalog.child(of: node, named: name)
         let child = try existing.flatMap { id in try catalog.children(of: node).first { $0.node == id } }
-        try visit(path, name: name, parent: node, info: info, existing: child, relative: "", device: info.st_dev)
+        try visit(path, name: name, parent: node, info: info, existing: child, inside: rules, device: info.st_dev)
     }
 
     // MARK: Symbolic links
@@ -332,7 +335,7 @@ public final class Backup {
         if isFolder && Self.isInside(link.path, [path]) {
             return .skip("Didn't follow \(link.path): it points to a folder that it is in itself")
         }
-        if excludes.excludes(name, isFolder: isFolder) { return .skip(nil) }
+        if rules.leavesOut(name, isFolder: isFolder) != nil { return .skip(nil) }
         if isFolder && config.skipRegenerable {
             let siblings = Set((try? Disk.list((path as NSString).deletingLastPathComponent)) ?? [])
             if Regenerable.matches(name, at: path, siblings: siblings) { return .skip(nil) }
@@ -427,7 +430,7 @@ public final class Backup {
 
     private func warn(_ text: String) { report.warnings.append(text) }
 
-    private func scanFolder(_ path: String, node: Int64, relative: String, device: dev_t) throws {
+    private func scanFolder(_ path: String, node: Int64, rules: FolderRules, device: dev_t) throws {
         if cancelled() { throw Cancelled() }
         report.current = path
         foldersSeen += 1
@@ -440,7 +443,7 @@ public final class Backup {
             if error.code != ENOENT { warn(error.message) }
             return
         }
-        let siblings = Set(names)
+        let siblings = Set(names), rules = rules.reading(path, names: siblings)
         let known = node >= 0 ? try catalog.children(of: node) : []
         var present: Set<Int64> = []
 
@@ -460,8 +463,11 @@ public final class Backup {
             }
             let isFolder = s.kind == S_IFDIR
             if isFolder && ownFolders.contains(Self.identity(s)) { continue }
-            let childRelative = relative.isEmpty ? name : relative + "/" + name
-            if excludedPaths.contains(childPath) || excludes.excludes(childRelative, isFolder: isFolder) { continue }
+            if excludedPaths.contains(childPath) { continue }
+            if let reason = rules.leavesOut(name, isFolder: isFolder) {
+                if reason != .pattern { report.ignored.append(childPath) }
+                continue
+            }
             if isFolder && config.skipRegenerable && Regenerable.matches(name, at: childPath, siblings: siblings) {
                 report.skippedFolders.append(childPath)
                 continue
@@ -477,7 +483,8 @@ public final class Backup {
                 continue
             }
             if let n = existing?.node { present.insert(n) }
-            try visit(childPath, name: name, parent: node, info: s, existing: existing, relative: childRelative, device: device)
+            try visit(childPath, name: name, parent: node, info: s, existing: existing,
+                      inside: isFolder ? rules.inside(name) : rules, device: device)
         }
         for c in known where !present.contains(c.node) {
             let childPath = Disk.join(path, c.name)
@@ -507,8 +514,9 @@ public final class Backup {
         return result
     }
 
+    /// `inside` are the rules for what is in it, when it is a folder.
     private func visit(_ path: String, name: String, parent: Int64, info: stat, existing: Catalog.Child?,
-                       relative: String, device: dev_t) throws {
+                       inside: FolderRules, device: dev_t) throws {
         let kind: FileKind
         switch info.kind {
         case S_IFREG: kind = .file
@@ -566,7 +574,7 @@ public final class Backup {
                 let id = try metadata.data.map { try store([$0])[0] }
                 if try save(path, node: node, previous: previous, kind: kind, info: info, metadata: id) { try keepCopies(path, metadata: id, metadata.data) }
             }
-            try scanFolder(path, node: node, relative: relative, device: device)
+            try scanFolder(path, node: node, rules: inside, device: device)
         }
     }
 

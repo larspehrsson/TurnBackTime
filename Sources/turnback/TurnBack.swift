@@ -128,6 +128,7 @@ struct Init: ParsableCommand {
     @Option(name: [.short, .customLong("source")], help: "Folder to back up. Can be repeated.") var sources: [String]
     @Option(name: [.short, .customLong("exclude")], help: "What to leave out, as in .gitignore. Can be repeated.") var excludes: [String] = []
     @Flag(help: "Also back up node_modules, build output and other folders that can be recreated.") var includeRegenerable = false
+    @Flag(help: "Leave out what .gitignore files say, in git repositories. That can include files that are nowhere else, such as .env. To keep those: --exclude '!.env'") var useGitignore = false
     @Flag(help: "Also back up what symbolic links point to, in its own place.") var followLinks = false
     @Flag(help: "Store everything unencrypted, readable by anyone who can open the destination.") var noEncryption = false
     @Flag(help: "Don't back up to this Mac when the destination isn't there.") var noOffline = false
@@ -140,7 +141,7 @@ struct Init: ParsableCommand {
         let sources = try Self.real(sources)
         let config = BackupConfig(name: name, destination: fullPath(destination) + "/\(name).turnbacktime", sources: sources,
                                   exclude: BackupConfig.defaultExcludes + excludes, skipRegenerable: !includeRegenerable,
-                                  followLinks: followLinks, offline: !noOffline, offlineLimit: offlineLimit,
+                                  useGitignore: useGitignore, followLinks: followLinks, offline: !noOffline, offlineLimit: offlineLimit,
                                   keepVersions: keepVersions, keepDays: keepDays, keepDeletedDays: keepDeletedDays)
         _ = try Repository.create(config, password: noEncryption ? nil : Password.choose())
         print("Created \(config.destination)")
@@ -165,7 +166,7 @@ struct Run: ParsableCommand {
 
     @OptionGroup var backup: BackupName
     @Flag(help: "Only show what would happen.") var dryRun = false
-    @Flag(help: "List every folder that is left out because it can be recreated, every file that waits for the drive, and every warning.") var verbose = false
+    @Flag(help: "List everything that is left out because it can be recreated or a .gitignore says so, every file that waits for the drive, and every warning.") var verbose = false
 
     func run() throws {
         let repo = try backup.open()
@@ -193,6 +194,7 @@ struct Run: ParsableCommand {
         if r.cloudOnly > 0 { print("\(count(r.cloudOnly, "item")) skipped: only in iCloud, not on this Mac.") }
         let limit = verbose ? Int.max : 10
         show("Left out, because they can be recreated (\(r.skippedFolders.count)):", dryRun || verbose ? r.skippedFolders : [], limit: limit)
+        show("Left out, because of a .gitignore (\(r.ignored.count)):", dryRun || verbose ? r.ignored : [], limit: limit)
         show("Didn't fit on this Mac (\(r.waitingFiles)):", verbose ? r.waitingPaths : [], limit: limit)
         show("Warnings (\(r.warnings.count)):", r.warnings, limit: limit)
     }
