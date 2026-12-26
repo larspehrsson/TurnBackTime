@@ -133,24 +133,41 @@ final class ExcludeTests: XCTestCase {
     func testRepositoriesInAnIgnoredFolder() throws {
         let s = try Sandbox()
         let kept = ["work/.git/HEAD", "work/.gitignore", "work/one/.git/HEAD", "work/one/a", "work/one/src/b", "work/one/.gitignore",
-                    "work/tree/.git", "work/tree/build/c", "work/one/inner/.git/HEAD", "work/one/inner/d", "work/one/inner/out/e"]
-        let left = ["work/sdk/x", "work/one/out/x", "work/sdk/dependency/.git/HEAD"]
+                    "work/tree/.git", "work/tree/build/c", "work/one/inner/.git/HEAD", "work/one/inner/d", "work/one/inner/out/e",
+                    // Deeper in an ignored folder, with rules of its own again.
+                    "work/sdk/a/app/.git/HEAD", "work/sdk/a/app/main.c", "work/sdk/a/app/build/kept", "work/sdk/a/app/.gitignore", "work/sdk/lib/.git"]
+        let left = ["work/one/out/x", "work/plain/x", "work/sdk/x", "work/sdk/.env", "work/sdk/a/x", "work/sdk/a/b/x", "work/sdk/li/x", "work/sdk/a/app/tmp/x",
+                    // Downloaded again by npm, or left out by a pattern. No reason to look at the folders around it.
+                    "work/web/package.json", "work/web/node_modules/lib/.git/HEAD", "work/old/mine/.git/HEAD"]
         for f in kept + left { try s.write(f, f) }
         try s.write("work/.gitignore", "/*/\nbuild/")
         try s.write("work/one/.gitignore", "out/\ninner")
+        try s.write("work/sdk/a/app/.gitignore", "tmp")
         s.config.useGitignore = true
+        s.config.exclude = ["mine/", "!.env", "!/work/sdk/a/b/"]
         _ = try s.create()
         let report = try s.backup(), repo = try s.open()
         XCTAssertEqual(Set((kept + left).filter { repo.present(at: s.source + "/" + $0) != nil }), Set(kept))
-        XCTAssertEqual(Set(report.ignored), [s.source + "/work/sdk", s.source + "/work/one/out"])
-        for f in kept { XCTAssertEqual(s.config.coverage(of: s.source + "/" + f), .included, f) }
+        XCTAssertEqual(report.ignored.map { String($0.dropFirst(s.source.count + 1)) }.sorted(),
+                       ["work/old", "work/one/out", "work/plain", "work/sdk", "work/sdk/a/app/tmp", "work/web"], "each once")
+        for f in ["work/web", "work/old", "work/sdk/li", "work/sdk/a/b"] { XCTAssertNil(repo.present(at: s.source + "/" + f), f) }
+        for f in kept + ["work/sdk/a/app", "work/sdk/lib"] { XCTAssertEqual(s.config.coverage(of: s.source + "/" + f), .included, f) }
+        for f in left { XCTAssertNotEqual(s.config.coverage(of: s.source + "/" + f), .included, f) }
+        for f in ["sdk", "sdk/a"] {
+            XCTAssertEqual(s.config.coverage(of: s.source + "/work/" + f),
+                           .leftOut("“\((f as NSString).lastPathComponent)” is ignored by the .gitignore in “work”, apart from the repositories in it"))
+        }
         let bytes = try kept.reduce(0) { $0 + (try Disk.status(s.source + "/" + $1).st_size) }
-        XCTAssertEqual(DiskSizes(exclude: [], skipRegenerable: true, useGitignore: true).measure(s.source, depth: 0, cancelled: { false }) { _, _ in }, .init(bytes: bytes))
+        let sizes = DiskSizes(exclude: s.config.exclude, skipRegenerable: true, useGitignore: true)
+        var found: [String: DiskSizes.Size] = [:]
+        XCTAssertEqual(sizes.measure(s.source, depth: 9, cancelled: { false }) { found[$0] = $1 }, .init(bytes: bytes))
+        XCTAssertEqual(sizes.measure(s.source + "/work/sdk/a", in: s.source, depth: 0, cancelled: { false }) { _, _ in }, found[s.source + "/work/sdk/a"], "on its own")
         // What someone leaves out themselves stays out, also when it is a repository.
-        s.config.exclude = ["/work/one/"]
+        s.config.exclude = ["/work/one/", "/work/sdk/a/"]
         try s.home.save(s.config)
         try s.backup()
-        XCTAssertNil(try s.open().present(at: s.source + "/work/one"))
+        for f in ["one", "sdk/a"] { XCTAssertNil(try s.open().present(at: s.source + "/work/" + f), f) }
+        XCTAssertNotNil(try s.open().present(at: s.source + "/work/sdk/lib"))
     }
 
     /// Someone who keeps their settings in git can have "*" there.
@@ -236,10 +253,10 @@ final class ExcludeTests: XCTestCase {
                     let r = relative.isEmpty ? n : relative + "/" + n
                     let folder = try Disk.status(s.source + "/" + r).kind == S_IFDIR
                     if files ? rules.ignoring(n, isFolder: folder) != nil : rules.leavesOut(n, at: path + "/" + n, isFolder: folder) != nil { continue }
-                    if folder { try visit(r, rules.inside(n)) } else { kept.insert(r) }
+                    if folder { try visit(r, rules.inside(n, at: path + "/" + n)) } else { kept.insert(r) }
                 }
             }
-            try visit("", FolderRules(exclude: patterns, useGitignore: files))
+            try visit("", FolderRules(exclude: patterns, skipRegenerable: false, useGitignore: files))
             XCTAssertEqual(kept, git, "patterns \(patterns) \(written): only here \(kept.subtracting(git).sorted()), only git \(git.subtracting(kept).sorted())")
         }
     }

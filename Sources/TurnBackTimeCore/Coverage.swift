@@ -12,7 +12,7 @@ extension BackupConfig {
     public func coverage(of path: String) -> Coverage {
         let path = Disk.settle(path)
         guard let source = sources.first(where: { $0 == path || $0 == "/" || path.hasPrefix($0 + "/") }) else { return .outside }
-        var rules = FolderRules(exclude: exclude, useGitignore: useGitignore), here = source
+        var rules = FolderRules(exclude: exclude, skipRegenerable: skipRegenerable, useGitignore: useGitignore), here = source
         for name in path.dropFirst(source.count).split(separator: "/").map(String.init) {
             let parent = here
             here = Disk.join(here, name)
@@ -29,7 +29,10 @@ extension BackupConfig {
             if isFolder && skipRegenerable && Regenerable.matches(name, at: here, siblings: siblings) {
                 return .leftOut("“\(name)” is a folder that can be recreated")
             }
-            rules = rules.inside(name)
+            if isFolder { rules = rules.inside(name, at: here) }
+        }
+        if let folder = rules.leavesOutMost(of: path) {
+            return .leftOut("“\((path as NSString).lastPathComponent)” is ignored by the .gitignore in “\((folder as NSString).lastPathComponent)”, apart from the repositories in it")
         }
         return .included
     }

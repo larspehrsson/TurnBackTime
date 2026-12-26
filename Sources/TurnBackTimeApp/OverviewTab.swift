@@ -197,7 +197,7 @@ private struct ExclusionsPage: View {
             toggle("Leave out folders that can be recreated", $config.skipRegenerable)
             note("Such as node_modules, vendor, target and build, but only next to a project file that can recreate them, like package.json or Cargo.toml.")
             toggle("Leave out folders that git ignores", $config.useGitignore).padding(.top, 6)
-            note("What a .gitignore file names, such as build output. Single files stay in the backup, and so do folders that are git repositories themselves. A pattern like !/data/ keeps a folder.")
+            note("What a .gitignore file names, such as build output. Single files stay in the backup, and so does every git repository, wherever it is. A pattern like !/data/ keeps a folder.")
             HStack {
                 Text("Patterns").font(.headline)
                 Spacer()

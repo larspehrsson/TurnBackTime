@@ -30,7 +30,7 @@ public struct DiskSizes {
     private let avoid: (String) -> Bool
 
     public init(exclude: [String], skipRegenerable: Bool, useGitignore: Bool = false, avoid: @escaping (String) -> Bool = { _ in false }) {
-        rules = FolderRules(exclude: exclude, useGitignore: useGitignore)
+        rules = FolderRules(exclude: exclude, skipRegenerable: skipRegenerable, useGitignore: useGitignore)
         self.skipRegenerable = skipRegenerable
         self.avoid = avoid
     }
@@ -76,7 +76,7 @@ public struct DiskSizes {
             if depth > 0 { contents.excluded.forEach { found($0, Size(isExcluded: true)) } }
             for path in contents.folders {
                 guard let inside = autoreleasepool(invoking: {
-                    measure(path, rules.inside((path as NSString).lastPathComponent), depth: depth - 1, cancelled: cancelled, found: found)
+                    measure(path, rules.inside((path as NSString).lastPathComponent, at: path), depth: depth - 1, cancelled: cancelled, found: found)
                 }) else { return nil }
                 size += inside
             }

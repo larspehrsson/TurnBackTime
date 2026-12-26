@@ -128,7 +128,7 @@ struct Init: ParsableCommand {
     @Option(name: [.short, .customLong("source")], help: "Folder to back up. Can be repeated.") var sources: [String]
     @Option(name: [.short, .customLong("exclude")], help: "What to leave out, as in .gitignore. Can be repeated.") var excludes: [String] = []
     @Flag(help: "Also back up node_modules, build output and other folders that can be recreated.") var includeRegenerable = false
-    @Flag(help: "Leave out folders that git ignores, such as build output. Single files stay in the backup, and so do folders that are git repositories themselves.") var useGitignore = false
+    @Flag(help: "Leave out folders that git ignores, such as build output. Single files stay in the backup, and so does every git repository, wherever it is.") var useGitignore = false
     @Flag(help: "Also back up what symbolic links point to, in its own place.") var followLinks = false
     @Flag(help: "Store everything unencrypted, readable by anyone who can open the destination.") var noEncryption = false
     @Flag(help: "Don't back up to this Mac when the destination isn't there.") var noOffline = false

@@ -159,7 +159,8 @@ possible, they say how old what this Mac knows is.
   project file such as `package.json` or `Cargo.toml` shows they can be recreated.
 - `useGitignore`: also leave out folders that git ignores, by the `.gitignore` files of git repositories. Off unless you turn it
   on. Single files stay in the backup, because those are often nowhere else, such as `.env`, certificates and local
-  databases. So do folders that are a repository themselves, with their own `.gitignore`, and every `.git` folder. A pattern
+  databases. So does every git repository, with its own `.gitignore` and its `.git` folder. When one is somewhere in an ignored
+  folder, only the rest of that folder is left out. A pattern
   in `exclude` counts for more: `!/project/data/` keeps that folder. `backup --dry-run --verbose` shows what is left out, which
   can include files that were added to git although their folder is ignored. Not used:
   a `.gitignore` directly in your home folder or outside a repository, those above a source that is only a part of one, and

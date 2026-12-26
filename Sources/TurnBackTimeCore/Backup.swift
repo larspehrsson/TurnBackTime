@@ -119,7 +119,7 @@ public final class Backup {
         self.dryRun = dryRun
         show = progress
         self.cancelled = cancelled
-        rules = FolderRules(exclude: config.exclude, useGitignore: config.useGitignore)
+        rules = FolderRules(exclude: config.exclude, skipRegenerable: config.skipRegenerable, useGitignore: config.useGitignore)
         excludedPaths = Set(config.excludedPaths)
         run = RunInfo(id: 0, started: Date(), finished: Date(), complete: false)
     }
@@ -444,6 +444,7 @@ public final class Backup {
             return
         }
         let siblings = Set(names), rules = rules.reading(path, names: siblings)
+        if rules.isIgnoredItself { report.ignored.append(path) }  // not everything in it, one by one
         let known = node >= 0 ? try catalog.children(of: node) : []
         var present: Set<Int64> = []
 
@@ -465,7 +466,7 @@ public final class Backup {
             if isFolder && ownFolders.contains(Self.identity(s)) { continue }
             if excludedPaths.contains(childPath) { continue }
             if let reason = rules.leavesOut(name, at: childPath, isFolder: isFolder) {
-                if reason != .pattern { report.ignored.append(childPath) }
+                if reason != .pattern && !rules.isIgnored { report.ignored.append(childPath) }
                 continue
             }
             if isFolder && config.skipRegenerable && Regenerable.matches(name, at: childPath, siblings: siblings) {
@@ -484,7 +485,7 @@ public final class Backup {
             }
             if let n = existing?.node { present.insert(n) }
             try visit(childPath, name: name, parent: node, info: s, existing: existing,
-                      inside: isFolder ? rules.inside(name) : rules, device: device)
+                      inside: isFolder ? rules.inside(name, at: childPath) : rules, device: device)
         }
         for c in known where !present.contains(c.node) {
             let childPath = Disk.join(path, c.name)

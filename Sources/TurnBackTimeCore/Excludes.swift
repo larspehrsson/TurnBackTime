@@ -135,7 +135,8 @@ struct ExcludePatterns {
 }
 
 /// What the patterns of a backup leave out of one folder and, if it uses them, the .gitignore files in
-/// that folder and the ones it is in. Those only count in a git repository, and only for folders.
+/// that folder and the ones it is in. Those only count in a git repository, and only for folders. A
+/// repository always stays, also one that is somewhere in a folder that git ignores.
 struct FolderRules {
     enum Reason: Equatable {
         case pattern
@@ -148,15 +149,24 @@ struct FolderRules {
     static var home = NSHomeDirectory()
 
     private let patterns: ExcludePatterns
+    private let skipRegenerable: Bool
     private var useGitignore: Bool
     private var isInRepository = false
     private var path: [[UInt8]] = []
     /// `depth` is how many folders of `path` lead to the one that the file is in.
     private var files: [(patterns: ExcludePatterns, depth: Int, folder: String)] = []
+    /// In a folder that git ignores: which .gitignore says so, how deep that folder is, and the repositories
+    /// in it. Only those are backed up, with the folders on the way there.
+    private var ignored: (by: String, depth: Int, repositories: [String])?
+
+    var isIgnored: Bool { ignored != nil }
+    /// The same, for the folder that the .gitignore names, and not for the ones in it.
+    var isIgnoredItself: Bool { ignored?.depth == path.count }
 
     /// For a source. The folders that it is in don't count: someone chose this one.
-    init(exclude: [String], useGitignore: Bool) {
+    init(exclude: [String], skipRegenerable: Bool, useGitignore: Bool) {
         patterns = ExcludePatterns(exclude)
+        self.skipRegenerable = skipRegenerable
         self.useGitignore = useGitignore
     }
 
@@ -165,18 +175,22 @@ struct FolderRules {
         guard useGitignore else { return self }
         var new = self
         // A repository in another one has its own rules.
-        if names.contains(".git") { (new.isInRepository, new.files) = (true, []) }
-        if new.isInRepository, names.contains(".gitignore"), folder != Self.home, let rules = Self.load(Disk.join(folder, ".gitignore")) {
+        if names.contains(".git") { (new.isInRepository, new.files, new.ignored) = (true, [], nil) }
+        if new.isInRepository, !new.isIgnored, names.contains(".gitignore"), folder != Self.home, let rules = Self.load(Disk.join(folder, ".gitignore")) {
             new.files.append((rules, path.count, folder))
         }
         return new
     }
 
-    func inside(_ name: String) -> FolderRules {
+    /// For a folder in this one that isn't left out. `folder` is where it is.
+    func inside(_ name: String, at folder: String) -> FolderRules {
         var new = self
         new.path.append(Array(name.utf8))
         // What is in there belongs to git. A branch can be called "build", and "logs" isn't a log.
         if name == ".git" { (new.useGitignore, new.files) = (false, []) }
+        if !isIgnored, let file = ignoring(name, isFolder: true), patterns.decides(new.path[...], isFolder: true) == nil {
+            new.ignored = (file, new.path.count, repositories(in: folder, new.path))
+        }
         return new
     }
 
@@ -185,8 +199,8 @@ struct FolderRules {
         var rules = self, here = source
         for name in folder.dropFirst(source.count).split(separator: "/").map(String.init) {
             if useGitignore { rules = rules.reading(here, names: Set([".git", ".gitignore"].filter { Disk.exists(Disk.join(here, $0)) })) }
-            rules = rules.inside(name)
             here = Disk.join(here, name)
+            rules = rules.inside(name, at: here)
         }
         return rules
     }
@@ -194,12 +208,35 @@ struct FolderRules {
     /// Why something in this folder is left out, or nil when it isn't. `path` is where it is. A pattern of
     /// the backup counts for more than any .gitignore, so "!/data/" keeps that.
     func leavesOut(_ name: String, at path: String, isFolder: Bool) -> Reason? {
-        if let isOut = patterns.decides((self.path + [Array(name.utf8)])[...], isFolder: isFolder) { return isOut ? .pattern : nil }
+        let place = self.path + [Array(name.utf8)], isOut = patterns.decides(place[...], isFolder: isFolder)
+        if isOut == true { return .pattern }
+        if let ignored {  // As in git, "!" brings nothing back in there.
+            return isFolder && ignored.repositories.contains { $0 == path || $0.hasPrefix(path + "/") } ? nil : .gitignore(ignored.by)
+        }
         // Only folders, such as build output. A single file takes little room, and it can be a key or a
         // database that is nowhere else. Another repository isn't left out either: the one around it
         // ignores it because it has commits of its own, and those may not be anywhere else yet.
-        guard isFolder, let folder = ignoring(name, isFolder: true), !Disk.exists(Disk.join(path, ".git")) else { return nil }
-        return .gitignore(folder)
+        guard isOut == nil, isFolder, let file = ignoring(name, isFolder: true), repositories(in: path, place, onlyOne: true).isEmpty else { return nil }
+        return .gitignore(file)
+    }
+
+    /// The .gitignore because of which only the repositories in `folder` are backed up. These are the rules for what is in it.
+    func leavesOutMost(of folder: String) -> String? { ignored.flatMap { $0.repositories.contains(folder) ? nil : $0.by } }
+
+    /// The folder itself, or the repositories in it that nothing else leaves out. It doesn't look further inside those.
+    private func repositories(in folder: String, _ place: [[UInt8]], onlyOne: Bool = false) -> [String] {
+        guard let names = try? Disk.list(folder), let here = try? Disk.status(folder) else { return Disk.exists(Disk.join(folder, ".git")) ? [folder] : [] }
+        if names.contains(".git") { return [folder] }
+        let siblings = Set(names)
+        var found: [String] = []
+        for name in names where found.isEmpty || !onlyOne {
+            let path = Disk.join(folder, name), place = place + [Array(name.utf8)]
+            guard let s = try? Disk.status(path), s.kind == S_IFDIR, !s.isCloudOnly, s.st_dev == here.st_dev,
+                patterns.decides(place[...], isFolder: true) != true,
+                !(skipRegenerable && Regenerable.matches(name, at: path, siblings: siblings)) else { continue }
+            found += repositories(in: path, place, onlyOne: onlyOne)
+        }
+        return found
     }
 
     /// The folder with the .gitignore that makes git ignore this.
