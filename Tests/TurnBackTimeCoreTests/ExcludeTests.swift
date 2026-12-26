@@ -134,14 +134,19 @@ final class ExcludeTests: XCTestCase {
         let s = try Sandbox()
         let kept = ["work/.git/HEAD", "work/.gitignore", "work/one/.git/HEAD", "work/one/a", "work/one/src/b", "work/one/.gitignore",
                     "work/tree/.git", "work/tree/build/c", "work/one/inner/.git/HEAD", "work/one/inner/d", "work/one/inner/out/e",
-                    // Deeper in an ignored folder, with rules of its own again.
-                    "work/sdk/a/app/.git/HEAD", "work/sdk/a/app/main.c", "work/sdk/a/app/build/kept", "work/sdk/a/app/.gitignore", "work/sdk/lib/.git"]
+                    // Deeper in an ignored folder, with rules of its own again, or a hidden folder that is a repository itself.
+                    "work/sdk/a/app/.git/HEAD", "work/sdk/a/app/main.c", "work/sdk/a/app/build/kept", "work/sdk/a/app/.gitignore", "work/sdk/lib/.git",
+                    "work/.dotfiles/.git/HEAD", "work/.dotfiles/rc",
+                    "work/one/main.tf", "work/one/dependencies.lock", "work/one/platformio.ini"]
         let left = ["work/one/out/x", "work/plain/x", "work/sdk/x", "work/sdk/.env", "work/sdk/a/x", "work/sdk/a/b/x", "work/sdk/li/x", "work/sdk/a/app/tmp/x",
-                    // Downloaded again by npm, or left out by a pattern. No reason to look at the folders around it.
-                    "work/web/package.json", "work/web/node_modules/lib/.git/HEAD", "work/old/mine/.git/HEAD"]
+                    // Downloaded again by a tool, in a hidden cache folder, or left out by a pattern.
+                    "work/web/package.json", "work/web/node_modules/lib/.git/HEAD", "work/old/mine/.git/HEAD",
+                    "work/.cache/pkg/.git/HEAD", "work/one/build/DerivedData/SourcePackages/checkouts/dep/.git/HEAD",
+                    "work/one/.terraform/modules/m/.git/HEAD", "work/one/managed_components/c/.git/HEAD", "work/one/.pio/libdeps/l/.git/HEAD",
+                    "work/one/.spm/workspace-state.json", "work/one/.spm/checkouts/s/.git/HEAD"]
         for f in kept + left { try s.write(f, f) }
         try s.write("work/.gitignore", "/*/\nbuild/")
-        try s.write("work/one/.gitignore", "out/\ninner")
+        try s.write("work/one/.gitignore", "out/\ninner\nbuild/\n.terraform/\nmanaged_components/\n.pio/\n.spm/")
         try s.write("work/sdk/a/app/.gitignore", "tmp")
         s.config.useGitignore = true
         s.config.exclude = ["mine/", "!.env", "!/work/sdk/a/b/"]
@@ -149,7 +154,7 @@ final class ExcludeTests: XCTestCase {
         let report = try s.backup(), repo = try s.open()
         XCTAssertEqual(Set((kept + left).filter { repo.present(at: s.source + "/" + $0) != nil }), Set(kept))
         XCTAssertEqual(report.ignored.map { String($0.dropFirst(s.source.count + 1)) }.sorted(),
-                       ["work/old", "work/one/out", "work/plain", "work/sdk", "work/sdk/a/app/tmp", "work/web"], "each once")
+                       ["work/.cache", "work/old", "work/one/build", "work/one/out", "work/plain", "work/sdk", "work/sdk/a/app/tmp", "work/web"], "each once")
         for f in ["work/web", "work/old", "work/sdk/li", "work/sdk/a/b"] { XCTAssertNil(repo.present(at: s.source + "/" + f), f) }
         for f in kept + ["work/sdk/a/app", "work/sdk/lib"] { XCTAssertEqual(s.config.coverage(of: s.source + "/" + f), .included, f) }
         for f in left { XCTAssertNotEqual(s.config.coverage(of: s.source + "/" + f), .included, f) }

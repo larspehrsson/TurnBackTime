@@ -449,6 +449,16 @@ final class BackupModel: ObservableObject, Identifiable {
         do { try save(config.leavingOut(paths)) } catch { message = Message(title: "The settings couldn't be saved", text: "\(error)") }
     }
 
+    /// Whether this file or folder is currently included in this Mac's backup and can be excluded.
+    func canExclude(_ path: String, isFolder: Bool) -> Bool {
+        viewing == nil && config.excludePattern(for: path, isFolder: isFolder) != nil
+    }
+
+    /// Adds a file or folder to the exclusion patterns of this backup.
+    func exclude(_ path: String, isFolder: Bool) {
+        do { try save(config.excluding(path, isFolder: isFolder)) } catch { message = Message(title: "The settings couldn't be saved", text: "\(error)") }
+    }
+
     private func show(_ work: Work) { DispatchQueue.main.async { if self.isBusy { self.work = work } } }
 
     func backUp(quietly: Bool = false) {

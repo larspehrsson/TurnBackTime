@@ -358,9 +358,16 @@ struct RecoveryTree: NSViewRepresentable {
                 menu.addItem(.separator())
                 add("Delete from Backup…", to: menu) { backup.purge(node.path, isFolder: node.item.isFolder) }
             }
+            func addExclude() {
+                guard !node.item.isDeleted, backup.canExclude(node.path, isFolder: node.item.isFolder),
+                    moment == .everything || backup.repo.present(at: node.path) != nil else { return }
+                menu.addItem(.separator())
+                add("Exclude from Backup", to: menu) { backup.exclude(node.path, isFolder: node.item.isFolder) }
+            }
             guard !node.item.isFolder else {
                 if backup.viewing == nil { add("Recover Folder", to: menu) { backup.restore([node.request(moment)], elsewhere: false) } }
                 add("Recover Folder To…", to: menu) { backup.restore([node.request(moment)], elsewhere: true) }
+                addExclude()
                 addPurge()
                 return
             }
@@ -382,6 +389,7 @@ struct RecoveryTree: NSViewRepresentable {
             }
             menu.addItem(.separator())
             add("Show All Versions…", to: menu, enabled: true) { self.parent.showVersions(node) }
+            addExclude()
             addPurge()
         }
     }

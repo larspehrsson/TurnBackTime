@@ -44,6 +44,45 @@ extension BackupConfig {
         return new
     }
 
+    /// The pattern that excludes this file or folder, or nil when it isn't inside a source or is already left out.
+    public func excludePattern(for path: String, isFolder: Bool) -> String? {
+        guard !path.contains("\n"), !path.contains("\r"),
+            let source = sources.first(where: { $0 == "/" ? path != "/" : path.hasPrefix($0 + "/") }) else { return nil }
+        let parts = path.dropFirst(source == "/" ? 0 : source.count).split(separator: "/").map(String.init)
+        guard !parts.isEmpty else { return nil }
+        let patterns = ExcludePatterns(exclude)
+        var here = source, rel = ""
+        for (i, part) in parts.enumerated() {
+            here = Disk.join(here, part)
+            rel = rel.isEmpty ? part : rel + "/" + part
+            let folder = i < parts.count - 1 || isFolder
+            if excludedPaths.contains(here) || patterns.excludes(rel, isFolder: folder) { return nil }
+        }
+        return "/" + Self.escapePattern(rel, isFolder: isFolder)
+    }
+
+    private static func escapePattern(_ relative: String, isFolder: Bool) -> String {
+        var out = ""
+        for ch in relative {
+            if ch == "\\" || ch == "*" || ch == "?" || ch == "[" { out.append("\\") }
+            out.append(ch)
+        }
+        if !isFolder && out.hasSuffix(" ") {
+            out.removeLast()
+            out += "\\ "
+        }
+        if isFolder { out.append("/") }
+        return out
+    }
+
+    /// These settings with a file or folder added to the exclusion patterns.
+    public func excluding(_ path: String, isFolder: Bool) -> BackupConfig {
+        guard let pattern = excludePattern(for: path, isFolder: isFolder) else { return self }
+        var new = self
+        new.exclude.append(pattern)
+        return new
+    }
+
     /// These settings with some folders ticked as well. Nil when that isn't enough to include them,
     /// because of an exclusion for example.
     public func including(_ folders: [String]) -> BackupConfig? {

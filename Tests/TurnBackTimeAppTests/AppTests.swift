@@ -105,7 +105,7 @@ final class AppTests: XCTestCase {
         c.fill(menu, for: try XCTUnwrap(node(outline, "folder")))
         let folderMenu = NSMenu()
         c.fill(folderMenu, for: try XCTUnwrap(node(outline, "folder")))
-        XCTAssertEqual(folderMenu.items.map(\.title), ["Recover Folder", "Recover Folder To…"])
+        XCTAssertEqual(folderMenu.items.map(\.title), ["Recover Folder", "Recover Folder To…", "", "Exclude from Backup"])
 
         let now = tree(model, moment: .run(4)).0
         XCTAssertNil(node(now, "gone.txt"))
@@ -113,12 +113,47 @@ final class AppTests: XCTestCase {
         c.fill(menu, for: gone)
         XCTAssertEqual(menu.items.last?.title, "Delete from Backup…")
         c.fill(menu, for: try XCTUnwrap(node(outline, "file.txt")))
-        XCTAssertEqual(menu.items.last?.title, "Show All Versions…")
+        XCTAssertEqual(menu.items.last?.title, "Exclude from Backup")
         let (then, d) = tree(model, moment: .run(1))
         d.fill(menu, for: try XCTUnwrap(node(then, "gone.txt")))
         XCTAssertEqual(menu.items.last?.title, "Show All Versions…", "in an earlier backup it isn't deleted")
         let (found, _) = tree(model, search: "gone")
         XCTAssertEqual((0..<found.numberOfRows).compactMap { (found.item(atRow: $0) as? RecoveryNode)?.path }, [source + "/folder/gone.txt"])
+    }
+
+    @MainActor func testExcludeFromRecoveryMenu() throws {
+        let model = try makeBackup()
+        let (outline, c) = tree(model)
+        let file = try XCTUnwrap(node(outline, "file.txt"))
+        let folder = try XCTUnwrap(node(outline, "folder"))
+        let sourceNode = try XCTUnwrap(node(outline, (source as NSString).lastPathComponent))
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+
+        // A file or subfolder inside a source can be excluded; a source itself cannot.
+        c.fill(menu, for: sourceNode)
+        XCTAssertEqual(menu.items.map(\.title), ["Recover Folder", "Recover Folder To…"])
+        XCTAssertEqual(model.config.excludePattern(for: folder.path, isFolder: true), "/folder/")
+        XCTAssertEqual(model.config.excludePattern(for: source + "/my [a]/b*1?.txt ", isFolder: false), "/my \\[a]/b\\*1\\?.txt\\ ")
+
+        menu.removeAllItems()
+        c.fill(menu, for: file)
+        XCTAssertEqual(menu.items.last?.title, "Exclude from Backup")
+        try choose(menu, "Exclude from Backup")
+        wait("excluded") { model.config.exclude.last == "/folder/file.txt" }
+
+        // Once excluded, the option is no longer shown, and the next backup stops tracking it.
+        XCTAssertFalse(model.canExclude(file.path, isFolder: false))
+        menu.removeAllItems()
+        c.fill(menu, for: file)
+        XCTAssertEqual(menu.items.last?.title, "Show All Versions…")
+
+        try write("folder/file.txt", "ignored change")
+        model.backUp()
+        wait("backup") { !model.isBusy }
+        let versions = try model.repo.versions(of: file.path)
+        XCTAssertEqual(versions.count, 3)
+        XCTAssertFalse(versions[0].isCurrent)
     }
 
     @MainActor func testFolderSizes() throws {

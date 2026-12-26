@@ -153,6 +153,7 @@ struct FolderRules {
     private var useGitignore: Bool
     private var isInRepository = false
     private var path: [[UInt8]] = []
+    private var siblings: Set<String> = []
     /// `depth` is how many folders of `path` lead to the one that the file is in.
     private var files: [(patterns: ExcludePatterns, depth: Int, folder: String)] = []
     /// In a folder that git ignores: which .gitignore says so, how deep that folder is, and the repositories
@@ -174,6 +175,7 @@ struct FolderRules {
     func reading(_ folder: String, names: Set<String>) -> FolderRules {
         guard useGitignore else { return self }
         var new = self
+        new.siblings = names
         // A repository in another one has its own rules.
         if names.contains(".git") { (new.isInRepository, new.files, new.ignored) = (true, [], nil) }
         if new.isInRepository, !new.isIgnored, names.contains(".gitignore"), folder != Self.home, let rules = Self.load(Disk.join(folder, ".gitignore")) {
@@ -186,6 +188,7 @@ struct FolderRules {
     func inside(_ name: String, at folder: String) -> FolderRules {
         var new = self
         new.path.append(Array(name.utf8))
+        new.siblings = []
         // What is in there belongs to git. A branch can be called "build", and "logs" isn't a log.
         if name == ".git" { (new.useGitignore, new.files) = (false, []) }
         if !isIgnored, let file = ignoring(name, isFolder: true), patterns.decides(new.path[...], isFolder: true) == nil {
@@ -213,6 +216,7 @@ struct FolderRules {
         if let ignored {  // As in git, "!" brings nothing back in there.
             return isFolder && ignored.repositories.contains { $0 == path || $0.hasPrefix(path + "/") } ? nil : .gitignore(ignored.by)
         }
+        if isFolder && skipRegenerable && Regenerable.matches(name, at: path, siblings: siblings) { return nil }
         // Only folders, such as build output. A single file takes little room, and it can be a key or a
         // database that is nowhere else. Another repository isn't left out either: the one around it
         // ignores it because it has commits of its own, and those may not be anywhere else yet.
@@ -223,10 +227,12 @@ struct FolderRules {
     /// The .gitignore because of which only the repositories in `folder` are backed up. These are the rules for what is in it.
     func leavesOutMost(of folder: String) -> String? { ignored.flatMap { $0.repositories.contains(folder) ? nil : $0.by } }
 
-    /// The folder itself, or the repositories in it that nothing else leaves out. It doesn't look further inside those.
+    /// The folder itself, or the repositories in it that nothing else leaves out. It doesn't look further inside
+    /// those, or inside hidden folders such as `.terraform` and `.spm` where tools keep downloaded clones.
     private func repositories(in folder: String, _ place: [[UInt8]], onlyOne: Bool = false) -> [String] {
         guard let names = try? Disk.list(folder), let here = try? Disk.status(folder) else { return Disk.exists(Disk.join(folder, ".git")) ? [folder] : [] }
         if names.contains(".git") { return [folder] }
+        if place.last?.first == 46 { return [] }
         let siblings = Set(names)
         var found: [String] = []
         for name in names where found.isEmpty || !onlyOne {
@@ -291,6 +297,9 @@ enum Regenerable {
         ".next": ["package.json"],
         ".nuxt": ["package.json"],
         ".dart_tool": ["pubspec.yaml"],
+        ".pio": ["platformio.ini"],
+        ".piolibdeps": ["platformio.ini"],
+        "managed_components": ["dependencies.lock", "idf_component.yml"],
     ]
 
     static func matches(_ name: String, at path: String, siblings: Set<String>) -> Bool {
@@ -298,9 +307,13 @@ enum Regenerable {
         switch name {
         case "__pycache__": return true
         case ".venv", "venv", "env", "ENV": return Disk.exists(path + "/pyvenv.cfg")
+        case ".terraform":
+            return siblings.contains(".terraform.lock.hcl") || siblings.contains { $0.hasSuffix(".tf") || $0.hasSuffix(".tf.json") }
+        case ".spm": return Disk.exists(path + "/workspace-state.json") && Disk.exists(path + "/checkouts")
         case "DerivedData":
             if path.hasSuffix("/Library/Developer/Xcode/DerivedData") { return true }
-            return siblings.contains { $0.hasSuffix(".xcodeproj") || $0.hasSuffix(".xcworkspace") }
+            if siblings.contains(where: { $0.hasSuffix(".xcodeproj") || $0.hasSuffix(".xcworkspace") }) { return true }
+            return Disk.exists(path + "/ModuleCache.noindex") || Disk.exists(path + "/SourcePackages")
         default: return hasCacheTag(path)
         }
     }
