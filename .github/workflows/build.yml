@@ -36,6 +36,11 @@ jobs:
     runs-on: ${{ github.event_name == 'pull_request' && 'xcode-27' || fromJSON('["self-hosted", "macOS", "ARM64"]') }}
     timeout-minutes: 60
     steps:
+      # Lars's Mac goes to sleep when nobody uses it. GitHub then loses the job, and refuses its files.
+      # The runner stops this when the job ends. The limit is timeout-minutes, in case it doesn't.
+      - name: Keep the Mac awake
+        run: nohup caffeinate -is -t 3600 > /dev/null 2>&1 &
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # for the list of changes since the last release
