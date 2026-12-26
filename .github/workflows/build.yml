@@ -37,10 +37,10 @@ jobs:
     timeout-minutes: 60
     steps:
       # Lars's Mac goes to sleep when nobody uses it. GitHub then loses the job, and refuses its files.
-      # The runner stops this when the job ends. The limit is timeout-minutes, in case it doesn't.
+      # This stops with the job's own process ($PPID), or after timeout-minutes at the latest.
       - name: Keep the Mac awake
         run: |
-          caffeinate -is -t 3600 > /dev/null 2>&1 &
+          caffeinate -is -t 3600 -w $PPID > /dev/null 2>&1 &
           sleep 1
           kill -0 $! || echo "::warning::Could not keep the Mac awake. The build fails if it goes to sleep"
 
