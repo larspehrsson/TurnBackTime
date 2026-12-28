@@ -40,47 +40,47 @@ extension BackupConfig {
     /// These settings without some files and folders in the sources.
     public func leavingOut(_ paths: [String]) -> BackupConfig {
         var new = self
-        new.excludedPaths = Set(excludedPaths.filter { old in !paths.contains { old.hasPrefix($0 + "/") } } + paths).sorted()
+        new.excludedPaths = Set((excludedPaths + paths).filter { p in !paths.contains { p.hasPrefix($0 + "/") } }).sorted()
         return new
     }
 
-    /// The pattern that excludes this file or folder, or nil when it isn't inside a source or is already left out.
-    public func excludePattern(for path: String, isFolder: Bool) -> String? {
-        guard !path.contains("\n"), !path.contains("\r"),
-            let source = sources.first(where: { $0 == "/" ? path != "/" : path.hasPrefix($0 + "/") }) else { return nil }
-        let parts = path.dropFirst(source == "/" ? 0 : source.count).split(separator: "/").map(String.init)
-        guard !parts.isEmpty else { return nil }
+    /// Whether this file or folder is inside a source, and not left out already.
+    public func canLeaveOut(_ path: String, isFolder: Bool) -> Bool {
+        place(of: path).map { !leavesOut($0.parts, of: $0.source, isFolder: isFolder, ExcludePatterns(exclude)) } ?? false
+    }
+
+    /// The folders that all of these are in and that can be excluded, the nearest first.
+    public func excludableFolders(around paths: [String]) -> [String] {
+        guard var folder = paths.first else { return [] }
+        var found: [String] = []
+        while folder != "/", !folder.isEmpty {
+            folder = (folder as NSString).deletingLastPathComponent
+            if paths.allSatisfy({ $0.hasPrefix(folder + "/") }), canLeaveOut(folder, isFolder: true) { found.append(folder) }
+        }
+        return found
+    }
+
+    /// Which of these the next backup leaves out, because of an exclusion or because they are unticked.
+    public func leftOut(of failures: [Failure]) -> Set<Failure.ID> {
         let patterns = ExcludePatterns(exclude)
+        return Set(failures.filter { f in place(of: f.path).map { leavesOut($0.parts, of: $0.source, isFolder: f.isFolder, patterns) } ?? false }.map(\.id))
+    }
+
+    /// The source that this is in, and the names from there. Nil for a source itself.
+    private func place(of path: String) -> (source: String, parts: [String])? {
+        guard let source = sources.first(where: { $0 == "/" ? path != "/" : path.hasPrefix($0 + "/") }) else { return nil }
+        let parts = path.dropFirst(source == "/" ? 0 : source.count).split(separator: "/").map(String.init)
+        return parts.isEmpty ? nil : (source, parts)
+    }
+
+    private func leavesOut(_ parts: [String], of source: String, isFolder: Bool, _ patterns: ExcludePatterns) -> Bool {
         var here = source, rel = ""
         for (i, part) in parts.enumerated() {
             here = Disk.join(here, part)
             rel = rel.isEmpty ? part : rel + "/" + part
-            let folder = i < parts.count - 1 || isFolder
-            if excludedPaths.contains(here) || patterns.excludes(rel, isFolder: folder) { return nil }
+            if excludedPaths.contains(here) || patterns.excludes(rel, isFolder: i < parts.count - 1 || isFolder) { return true }
         }
-        return "/" + Self.escapePattern(rel, isFolder: isFolder)
-    }
-
-    private static func escapePattern(_ relative: String, isFolder: Bool) -> String {
-        var out = ""
-        for ch in relative {
-            if ch == "\\" || ch == "*" || ch == "?" || ch == "[" { out.append("\\") }
-            out.append(ch)
-        }
-        if !isFolder && out.hasSuffix(" ") {
-            out.removeLast()
-            out += "\\ "
-        }
-        if isFolder { out.append("/") }
-        return out
-    }
-
-    /// These settings with a file or folder added to the exclusion patterns.
-    public func excluding(_ path: String, isFolder: Bool) -> BackupConfig {
-        guard let pattern = excludePattern(for: path, isFolder: isFolder) else { return self }
-        var new = self
-        new.exclude.append(pattern)
-        return new
+        return false
     }
 
     /// These settings with some folders ticked as well. Nil when that isn't enough to include them,

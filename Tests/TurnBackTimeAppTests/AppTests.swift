@@ -133,14 +133,15 @@ final class AppTests: XCTestCase {
         // A file or subfolder inside a source can be excluded; a source itself cannot.
         c.fill(menu, for: sourceNode)
         XCTAssertEqual(menu.items.map(\.title), ["Recover Folder", "Recover Folder To…"])
-        XCTAssertEqual(model.config.excludePattern(for: folder.path, isFolder: true), "/folder/")
-        XCTAssertEqual(model.config.excludePattern(for: source + "/my [a]/b*1?.txt ", isFolder: false), "/my \\[a]/b\\*1\\?.txt\\ ")
+        XCTAssertTrue(model.canExclude(folder.path, isFolder: true))
+        let patterns = model.config.exclude
 
         menu.removeAllItems()
         c.fill(menu, for: file)
         XCTAssertEqual(menu.items.last?.title, "Exclude from Backup")
         try choose(menu, "Exclude from Backup")
-        wait("excluded") { model.config.exclude.last == "/folder/file.txt" }
+        wait("excluded") { model.config.excludedPaths == [file.path] }
+        XCTAssertEqual(model.config.exclude, patterns, "a pattern would also count for the other sources")
 
         // Once excluded, the option is no longer shown, and the next backup stops tracking it.
         XCTAssertFalse(model.canExclude(file.path, isFolder: false))
@@ -949,6 +950,10 @@ final class AppTests: XCTestCase {
         var c = BackupConfig(name: "a", destination: "/b", sources: ["/s"], excludedPaths: ["/s/x/1", "/s/x1", "/s/y"])
         c = c.leavingOut(["/s/x", "/s/z", "/s/y"])
         XCTAssertEqual(c.excludedPaths, ["/s/x", "/s/x1", "/s/y", "/s/z"])
+        XCTAssertEqual(c.leavingOut(["/s/a/b", "/s/a"]).excludedPaths, ["/s/a", "/s/x", "/s/x1", "/s/y", "/s/z"], "not what is in it as well")
+        var folders = FolderSelection(included: c.sources, excluded: c.excludedPaths)
+        folders.stopLeavingOut("/s/x")
+        XCTAssertEqual([folders.included, folders.excluded], [["/s"], ["/s/x1", "/s/y", "/s/z"]])
     }
 
     @MainActor func testLog() throws {
@@ -1349,6 +1354,9 @@ final class AppTests: XCTestCase {
         UserDefaults.standard.set("Backup", forKey: "tab")
         try draw("scheduled", BackupView(backup: model).frame(width: 800, height: 700))
         for p in SettingsSheet.Page.allCases { try draw("settings-\(p)", SettingsSheet(backup: model, page: p)) }
+        let home = NSHomeDirectory(), unticked = ["/Library/Application Support/Google/Chrome", "/Library/Mail", "/Documents/notes.txt"].map { home + $0 }
+        try draw("settings-exclusions-paths", ExclusionsPage(config: .constant(model.config), patterns: .constant(""), folders: .constant(FolderSelection(included: [home], excluded: unticked)), showsPaths: true)
+            .frame(width: 540, height: 460))
 
         _ = try addAnother(to: model)
         for tab in ["Backup", "Recovery"] {

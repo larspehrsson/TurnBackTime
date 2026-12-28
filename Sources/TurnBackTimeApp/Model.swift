@@ -445,21 +445,21 @@ final class BackupModel: ObservableObject, Identifiable {
         let alert = NSAlert()
         alert.messageText = paths.count == 1 ? "Leave out “\((paths[0] as NSString).lastPathComponent)” from now on?" : "Leave out these \(paths.count.formatted()) items from now on?"
         alert.informativeText = paths.prefix(8).map(OverviewTab.short).joined(separator: "\n") + (paths.count > 8 ? "\nand \((paths.count - 8).formatted()) more" : "")
-            + "\n\nmacOS doesn't let TurnBackTime read \(paths.count == 1 ? "it" : "them"). \(FullDiskAccess.isOn ? "" : "To back \(paths.count == 1 ? "it" : "them") up, turn on Full Disk Access instead. ")What was backed up earlier is kept like deleted files. Tick \(paths.count == 1 ? "it" : "them") under Choose Folders to change this."
+            + "\n\nmacOS doesn't let TurnBackTime read \(paths.count == 1 ? "it" : "them"). \(FullDiskAccess.isOn ? "" : "To back \(paths.count == 1 ? "it" : "them") up, turn on Full Disk Access instead. ")What was backed up earlier is kept like deleted files. To include \(paths.count == 1 ? "it" : "them") again, open Choose Folders and go to Exclusions."
         alert.addButton(withTitle: "Leave Out")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
+        untick(paths)
+    }
+
+    /// Leaves out files and folders as Choose Folders does. A pattern would also count for the other sources.
+    func untick(_ paths: [String]) {
         do { try save(config.leavingOut(paths)) } catch { message = Message(title: "The settings couldn't be saved", text: "\(error)") }
     }
 
     /// Whether this file or folder is currently included in this Mac's backup and can be excluded.
     func canExclude(_ path: String, isFolder: Bool) -> Bool {
-        viewing == nil && config.excludePattern(for: path, isFolder: isFolder) != nil
-    }
-
-    /// Adds a file or folder to the exclusion patterns of this backup.
-    func exclude(_ path: String, isFolder: Bool) {
-        do { try save(config.excluding(path, isFolder: isFolder)) } catch { message = Message(title: "The settings couldn't be saved", text: "\(error)") }
+        viewing == nil && config.canLeaveOut(path, isFolder: isFolder)
     }
 
     private func show(_ work: Work) { DispatchQueue.main.async { if self.isBusy { self.work = work } } }

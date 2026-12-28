@@ -142,7 +142,7 @@ struct SettingsSheet: View {
                     switch page ?? .folders {
                     case .folders: FolderPicker(selection: $folders, followLinks: $config.followLinks, config: rules).padding(16)
                     case .schedule: SchedulePage(config: $config, isShared: !backup.others.isEmpty)
-                    case .exclusions: ExclusionsPage(config: $config, patterns: $patterns)
+                    case .exclusions: ExclusionsPage(config: $config, patterns: $patterns, folders: $folders)
                     case .cleanup: CleanupPage(backup: backup, config: $config)
                     case .connection: ConnectionPage(backup: backup, config: $config)
                     case .encryption: EncryptionPage(backup: backup)
@@ -188,9 +188,12 @@ struct SettingsSheet: View {
 }
 
 /// Looks like the other pages, but isn't a form: that scrolls, and the patterns do too.
-private struct ExclusionsPage: View {
+struct ExclusionsPage: View {
     @Binding var config: BackupConfig
     @Binding var patterns: String
+    /// With what is unticked, also single files. Those aren't on the page with the folders.
+    @Binding var folders: FolderSelection
+    @State var showsPaths = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -199,25 +202,51 @@ private struct ExclusionsPage: View {
             toggle("Leave out folders that git ignores", $config.useGitignore).padding(.top, 6)
             note("What a .gitignore file names, such as build output. Single files stay in the backup, and so does every git repository, wherever it is. A pattern like !/data/ keeps a folder.")
             HStack {
-                Text("Patterns").font(.headline)
+                Picker("Show", selection: $showsPaths) {
+                    Text("Patterns").tag(false)
+                    Text("Files and Folders (\(folders.excluded.count.formatted()))").tag(true)
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
                 Spacer()
-                Button("Add Developer Folders") { patterns = DeveloperFolders.adding(to: lines).joined(separator: "\n") }
-                    .disabled(DeveloperFolders.adding(to: lines) == lines)
-                    .help("Build output, downloaded packages and editor files of Visual Studio, Go, Swift, Node and Python")
+                if !showsPaths {
+                    Button("Add Developer Folders") { patterns = DeveloperFolders.adding(to: lines).joined(separator: "\n") }
+                        .disabled(DeveloperFolders.adding(to: lines) == lines)
+                        .help("Build output, downloaded packages and editor files of Visual Studio, Go, Swift, Node and Python")
+                }
             }
-            .padding(.horizontal, 10)
             .padding(.top, 14)
-            TextEditor(text: $patterns)
-                .font(.body.monospaced())
-                .scrollContentBackground(.hidden)
-                .padding(.vertical, 8)
-                .padding(.leading, 5)
-                .background(box)
-                .frame(maxHeight: .infinity)
-            note("One per line, with the rules of .gitignore: *.log, cache/, /only-at-the-top, !keep-this.log")
-            note("Developer folders are matched by name, wherever they are. Remove a line to keep those folders.")
+            if showsPaths {
+                paths.background(box).frame(maxHeight: .infinity)
+                note("What you unticked under Folders, or excluded in Recovery. The next backup includes it again when you take it off this list.")
+            } else {
+                TextEditor(text: $patterns)
+                    .font(.body.monospaced())
+                    .scrollContentBackground(.hidden)
+                    .padding(.vertical, 8)
+                    .padding(.leading, 5)
+                    .background(box)
+                    .frame(maxHeight: .infinity)
+                note("One per line, with the rules of .gitignore: *.log, cache/, /only-at-the-top, !keep-this.log")
+                note("Developer folders are matched by name, wherever they are. Remove a line to keep those folders.")
+            }
         }
         .padding(20)
+    }
+
+    @ViewBuilder private var paths: some View {
+        if folders.excluded.isEmpty {
+            Text("Nothing").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            List(folders.excluded.sorted(), id: \.self) { path in
+                HStack(spacing: 6) {
+                    Image(nsImage: NSWorkspace.shared.icon(forFile: path)).resizable().frame(width: 16, height: 16)
+                    Text(OverviewTab.short(path)).lineLimit(1).truncationMode(.middle).help(path)
+                    Spacer(minLength: 8)
+                    Button("Include Again") { folders.stopLeavingOut(path) }.buttonStyle(.link).fixedSize()
+                }
+            }
+            .scrollContentBackground(.hidden)
+        }
     }
 
     private func toggle(_ title: String, _ isOn: Binding<Bool>) -> some View {

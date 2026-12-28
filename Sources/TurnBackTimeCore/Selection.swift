@@ -32,6 +32,9 @@ public struct FolderSelection: Equatable {
         return included.contains(where: below) ? .mixed : .off
     }
 
+    /// Undoes that this was unticked, and nothing else.
+    public mutating func stopLeavingOut(_ path: String) { excluded.remove(path) }
+
     /// `contents` lists what is in a folder. It is needed to tick something inside an unticked
     /// folder: that folder gets ticked, and everything else in it unticked.
     public mutating func toggle(_ path: String, contents: (String) -> [String]) {
