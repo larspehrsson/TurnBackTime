@@ -948,35 +948,23 @@ final class AppTests: XCTestCase {
 
     /// Longer names and lists fit when the settings are larger.
     @MainActor func testSettingsCanBeResized() throws {
-        struct Host: View {
-            var backup: BackupModel
-            @State var isOpen = true
-            var body: some View { Color.clear.frame(width: 900, height: 700).sheet(isPresented: $isOpen) { SettingsSheet(backup: backup, page: .exclusions) } }
-        }
-        let model = try makeBackup()
-        let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 900, height: 700), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: Host(backup: model).environmentObject(AppModel(home: model.home)))
-        window.orderBack(nil)
-        defer { window.close() }
-        wait("sheet") { window.attachedSheet != nil }
-        let sheet = try XCTUnwrap(window.attachedSheet)
-        RunLoop.main.run(until: Date() + 0.7)
-        XCTAssertTrue(sheet.styleMask.contains(.resizable))
-        NotificationCenter.default.post(name: NSWindow.willStartLiveResizeNotification, object: sheet)
-        RunLoop.main.run(until: Date() + 0.3)
-        XCTAssertEqual(sheet.contentMinSize, ResizableSheet.minimum)
-        XCTAssertEqual(sheet.contentView?.frame.size, ResizableSheet.minimum)
-        // Another page doesn't change the size back.
-        let larger = NSSize(width: 1000, height: 640)
-        sheet.setContentSize(larger)
-        func table(_ view: NSView) -> NSTableView? { view as? NSTableView ?? view.subviews.lazy.compactMap(table).first }
-        let pages = try XCTUnwrap(sheet.contentView.flatMap(table))
-        XCTAssertEqual(pages.numberOfRows, SettingsSheet.Page.allCases.count)
-        for row in 0..<pages.numberOfRows {
-            pages.selectRowIndexes([row], byExtendingSelection: false)
-            RunLoop.main.run(until: Date() + 0.3)
-            XCTAssertEqual(sheet.contentView?.frame.size, larger, SettingsSheet.Page.allCases[row].rawValue)
+        // Not in a sheet: that only opens when somebody is logged in, which nobody is where releases are built.
+        let model = try makeBackup(), app = AppModel(home: model.home), larger = NSSize(width: 1000, height: 640)
+        for page in SettingsSheet.Page.allCases {
+            let host = NSHostingView(rootView: SettingsSheet(backup: model, page: page).environmentObject(app))
+            XCTAssertEqual(host.intrinsicContentSize, ResizableSheet.minimum, "\(page) opens at the same size, whatever is on it")
+            let window = NSWindow(contentRect: NSRect(origin: .zero, size: ResizableSheet.minimum), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            XCTAssertTrue(window.styleMask.contains(.resizable))
+            NotificationCenter.default.post(name: NSWindow.willStartLiveResizeNotification, object: window)
+            XCTAssertEqual(window.contentMinSize, ResizableSheet.minimum)
+            window.setContentSize(larger)
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date() + 0.1)
+            XCTAssertEqual(host.frame.size, larger, "\(page)")
         }
 
         let screen = NSSize(width: 1500, height: 900)
