@@ -15,7 +15,7 @@ struct DetailsPanel: View {
                 if report.recent.isEmpty {
                     Text("Nothing new so far").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    ChangesTable(backup: backup, changes: report.recent.reversed())
+                    ChangesTable(backup: backup, config: backup.config, changes: report.recent.reversed())
                 }
             }
         } else if let last = backup.activity.first(where: { $0.run != nil }) {
@@ -61,13 +61,13 @@ struct ChangesView: View {
             .padding(.horizontal, 18).padding(.vertical, 6)
             Divider()
             if tab == .failed {
-                FailuresTable(failures: failures)
+                FailuresTable(backup: backup, failures: failures, leftOut: backup.config.leftOut(of: failures))
             } else {
                 let shown = shown(tab)
                 if shown.isEmpty {
                     Text(list == nil ? "Reading…" : "No files").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    ChangesTable(backup: backup, changes: shown, order: $order)
+                    ChangesTable(backup: backup, config: backup.config, changes: shown, order: $order)
                 }
             }
         }
@@ -111,6 +111,8 @@ struct ChangesView: View {
 
 private struct ChangesTable: View {
     var backup: BackupModel
+    /// Those of now, so that the list shows it when something gets excluded.
+    var config: BackupConfig
     var changes: [Change]
     /// Nil while a backup runs: the latest is at the top then.
     var order: Binding<[KeyPathComparator<Change>]>?
@@ -137,12 +139,13 @@ private struct ChangesTable: View {
             Button("Show in Recovery") { backup.reveal = paths }.disabled(paths.isEmpty)
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(paths.map { URL(fileURLWithPath: $0) }) }
                 .disabled(!paths.contains { FileManager.default.fileExists(atPath: $0) })
+            ExcludeButtons(menu: ExcludeMenu(changes.filter { ids.contains($0.id) }, backup), backup: backup)
         } primaryAction: { backup.reveal = paths($0) }
     }
 
     private func title(_ c: Change) -> Text {
-        guard let old = c.former else { return Text(c.name) }
-        return Text(c.name) + Text("  was \(old)").foregroundStyle(.secondary)
+        let notes = [c.former.map { "was \($0)" }, c.kind != .deleted && !config.leftOut(of: [(c.path, false)]).isEmpty ? "excluded now" : nil].compactMap { $0 }
+        return notes.isEmpty ? Text(c.name) : Text(c.name) + Text("  " + notes.joined(separator: ", ")).foregroundStyle(.secondary)
     }
 
     private func paths(_ ids: Set<Change.ID>) -> [String] { changes.filter { ids.contains($0.id) }.map(\.path) }
@@ -150,14 +153,17 @@ private struct ChangesTable: View {
 
 /// What a backup couldn't read, or not well, and why.
 private struct FailuresTable: View {
+    var backup: BackupModel
     var failures: [Failure]
+    /// By the settings of now, which can be newer than this backup.
+    var leftOut: Set<Failure.ID>
     @State private var order = [KeyPathComparator(\Failure.path)]
     @State private var selected: Set<Failure.ID> = []
 
     var body: some View {
         Table(failures.sorted(using: order), selection: $selected, sortOrder: $order) {
             TableColumn("Name", value: \.name) { f in
-                Label { Text(f.name).lineLimit(1).truncationMode(.middle) } icon: { Image(systemName: f.isFolder ? "folder.fill" : "doc.fill").foregroundStyle(.orange) }
+                Label { Text(f.name).lineLimit(1).truncationMode(.middle) } icon: { Image(systemName: f.isFolder ? "folder.fill" : "doc.fill").foregroundStyle(leftOut.contains(f.id) ? Color.secondary : .orange) }
                     .help(f.isFolder ? "Folder" : "File")
             }
             .width(min: 120, ideal: 160)
@@ -165,16 +171,55 @@ private struct FailuresTable: View {
                 Text(OverviewTab.short(f.folder)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(f.path)
             }
             .width(min: 120, ideal: 170)
-            TableColumn("Why", value: \.reason) { f in Text(f.reason).foregroundStyle(.secondary).lineLimit(1).help(f.reason) }
-                .width(min: 80, ideal: 165)
+            TableColumn("Why", value: \.reason) { f in
+                let isOut = leftOut.contains(f.id)
+                Text(isOut ? "Excluded now" : f.reason).foregroundStyle(.secondary).lineLimit(1).help(isOut ? "\(f.reason). The next backup leaves it out" : f.reason)
+            }
+            .width(min: 80, ideal: 165)
         }
         .contextMenu(forSelectionType: Failure.ID.self) { paths in
             Button("Show in Finder") { show(paths) }.disabled(paths.isEmpty)
+            ExcludeButtons(menu: ExcludeMenu(failures.filter { paths.contains($0.id) }, backup), backup: backup)
         } primaryAction: { show($0) }
     }
 
     /// Finder can show where it is, even when nobody can look into it.
     private func show(_ paths: Set<Failure.ID>) { NSWorkspace.shared.activateFileViewerSelecting(paths.map { URL(fileURLWithPath: $0) }) }
+}
+
+/// What a right-click on files offers to exclude.
+@MainActor struct ExcludeMenu {
+    var items: [String] = []
+    /// That all of them are in, the nearest first.
+    var folders: [String] = []
+    var isOne = true
+
+    init(_ failures: [Failure], _ backup: BackupModel) { self.init(failures.map { ($0.path, $0.isFolder) }, around: failures.map(\.path), backup) }
+
+    /// What was deleted isn't there to exclude, but the folder it was in can be.
+    init(_ changes: [Change], _ backup: BackupModel) { self.init(changes.filter { $0.kind != .deleted }.map { ($0.path, false) }, around: changes.map(\.path), backup) }
+
+    private init(_ items: [(path: String, isFolder: Bool)], around paths: [String], _ backup: BackupModel) {
+        guard backup.viewing == nil else { return }
+        self.items = backup.config.excludable(items)
+        folders = backup.config.excludableFolders(around: paths)
+        isOne = paths.count == 1
+    }
+}
+
+private struct ExcludeButtons: View {
+    var menu: ExcludeMenu
+    var backup: BackupModel
+
+    var body: some View {
+        if !menu.items.isEmpty || !menu.folders.isEmpty { Divider() }
+        if !menu.items.isEmpty { Button("Exclude from Backup") { backup.untick(menu.items) } }
+        if !menu.folders.isEmpty {
+            Menu(menu.isOne ? "Exclude the Folder It's In" : "Exclude the Folder They're In") {
+                ForEach(menu.folders, id: \.self) { folder in Button(OverviewTab.short(folder)) { backup.untick([folder]) } }
+            }
+        }
+    }
 }
 
 extension Failure {

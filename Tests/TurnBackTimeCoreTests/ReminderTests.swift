@@ -303,6 +303,20 @@ final class ReminderTests: XCTestCase {
                                          BackupConfig(name: "Test", destination: s.destination, sources: [source])), [source + "/a"])
     }
 
+    /// What a right-click on a failure can exclude, and what is excluded already.
+    func testExcludableFailures() {
+        var c = BackupConfig(name: "a", destination: "/b", sources: ["/s", "/t"], excludedPaths: ["/s/out", "/s/one.txt"], exclude: ["/Library/Caches/", "*.log"])
+        func leftOut(_ paths: [String]) -> [String] { c.leftOut(of: paths.map { Failure(path: $0, isFolder: false, code: EPERM) }).sorted() }
+        let out = ["/s/Library/Caches/x", "/s/a.log", "/s/one.txt", "/s/out/a/b", "/t/Library/Caches/x"]
+        XCTAssertEqual(leftOut(out + ["/s", "/s/fine", "/s/outside", "/s/one.txt2", "/elsewhere/a.log", "/t/one.txt"]), out)
+        XCTAssertEqual(c.excludableFolders(around: ["/s/a/b/c"]), ["/s/a/b", "/s/a"])
+        XCTAssertEqual(c.excludableFolders(around: ["/s/a/b/c", "/s/a/bc/d"]), ["/s/a"], "only what all of them are in")
+        XCTAssertEqual(c.excludableFolders(around: ["/s/x/out/a"]), ["/s/x/out", "/s/x"])
+        for paths in [[], ["/s"], ["/s/a"], ["/s/a/b", "/t/a/b"], ["/s/out/a"], ["/elsewhere/a/b"]] { XCTAssertEqual(c.excludableFolders(around: paths), [], "\(paths)") }
+        c.sources = ["/"]
+        XCTAssertEqual(c.excludableFolders(around: ["/a/b/c"]), ["/a/b", "/a"])
+    }
+
     /// The list of what couldn't be read is made from the text in the log.
     func testFailures() throws {
         let s = try Sandbox()

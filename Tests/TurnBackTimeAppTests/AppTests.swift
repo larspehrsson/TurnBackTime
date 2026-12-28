@@ -956,6 +956,77 @@ final class AppTests: XCTestCase {
         XCTAssertEqual([folders.included, folders.excluded], [["/s"], ["/s/x1", "/s/y", "/s/z"]])
     }
 
+    /// The right-click menu of what a backup did with every file.
+    @MainActor func testExcludeWhatChanged() throws {
+        let model = try makeBackup(), folder = source + "/folder"
+        func change(_ name: String, _ kind: Change.Kind) -> Change { Change(id: Int64(name.hashValue), path: folder + "/" + name, kind: kind) }
+        let changed = change("file.txt", .changed), deleted = change("gone.txt", .deleted)
+        let both = ExcludeMenu([changed, deleted], model), gone = ExcludeMenu([deleted], model)
+        XCTAssertEqual([both.items, both.folders], [[changed.path], [folder]])
+        XCTAssertEqual([gone.items, gone.folders], [[], [folder]], "what is deleted can't be excluded, its folder can")
+        XCTAssertEqual([both.isOne, gone.isOne], [false, true])
+        model.untick(both.items)
+        XCTAssertEqual(ExcludeMenu([changed], model).items, [])
+        let last = try XCTUnwrap(model.activity.first)
+        var list = ChangeList()
+        list.changes = [changed, deleted]
+        for tab in [ChangesView.Tab.all, .only(.changed), .only(.deleted)] { show(ChangesView(backup: model, activity: last, tab: .constant(tab), list: list)) }
+
+        // Every file of a large backup at once.
+        let many = (0..<20_000).map { change("\($0 % 100)/\($0)", .new) }, start = Date()
+        let menu = ExcludeMenu(many, model)
+        XCTAssertEqual([menu.items.count, menu.folders.count], [20_000, 1])
+        XCTAssertEqual(model.config.leavingOut(menu.items).excludedPaths.count, 20_001)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 5)
+    }
+
+    /// The right-click menu of the files that failed in the Log.
+    @MainActor func testExcludeWhatFailed() throws {
+        let model = try makeBackup()
+        let folder = source + "/folder"
+        try FileManager.default.createDirectory(atPath: folder + "/deep", withIntermediateDirectories: true)
+        try write("folder/deep/secret.txt", "secret")
+        try write("folder/deep/other.txt", "other")
+        let secret = folder + "/deep/secret.txt", patterns = model.config.exclude
+        model.backUp()
+        wait("backup") { !model.isBusy }
+        chmod(secret, 0)
+        defer { chmod(secret, 0o644) }
+        model.backUp()
+        wait("backup") { !model.isBusy }
+        let last = try XCTUnwrap(model.activity.first), failures = Failure.sorted(from: last.warnings).failures
+        XCTAssertEqual(failures.map(\.path), [secret])
+
+        var menu = ExcludeMenu(failures, model)
+        XCTAssertEqual(menu.items, [secret])
+        XCTAssertEqual(menu.folders, [folder + "/deep", folder])
+        XCTAssertEqual(ExcludeMenu([Failure(path: source, isFolder: true, code: EPERM), Failure(path: "/elsewhere/x", isFolder: false, code: EPERM)], model).items, [], "a source can't be excluded")
+        model.untick(menu.items)
+        XCTAssertEqual(model.config.excludedPaths, [secret])
+        XCTAssertEqual(model.config.exclude, patterns)
+        menu = ExcludeMenu(failures, model)
+        XCTAssertEqual(menu.items, [], "it is already")
+        XCTAssertEqual(menu.folders, [folder + "/deep", folder], "a whole folder still can be")
+        show(ChangesView(backup: model, activity: last, tab: .constant(.failed)))
+        model.backUp()
+        wait("backup") { !model.isBusy }
+        XCTAssertEqual(model.activity.first?.warnings, [])
+        XCTAssertEqual(try model.repo.versions(of: folder + "/deep/other.txt").first?.isCurrent, true)
+
+        // The folder replaces the file in it. What was backed up before is kept.
+        model.untick([folder + "/deep"])
+        XCTAssertEqual(model.config.excludedPaths, [folder + "/deep"])
+        model.backUp()
+        wait("backup") { !model.isBusy }
+        XCTAssertEqual(try model.repo.versions(of: folder + "/deep/other.txt").map(\.isCurrent), [false])
+        for paths in [true, false] {
+            show(ExclusionsPage(config: .constant(model.config), patterns: .constant(""), folders: .constant(FolderSelection(included: [source], excluded: model.config.excludedPaths)), showsPaths: paths))
+        }
+
+        let blocked = [Failure(path: folder + "/deep/a", isFolder: true, code: EPERM), Failure(path: folder + "/b", isFolder: true, code: EPERM), Failure(path: folder + "/c", isFolder: false, code: EACCES)]
+        XCTAssertEqual(LogDetails.blocked(blocked, model.config), 1, "not what is excluded by now")
+    }
+
     @MainActor func testLog() throws {
         let noon = Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: Date())!
         func entry(_ hoursAgo: Double, _ change: (inout Activity) -> Void = { _ in }) -> Activity {
@@ -1354,6 +1425,10 @@ final class AppTests: XCTestCase {
         UserDefaults.standard.set("Backup", forKey: "tab")
         try draw("scheduled", BackupView(backup: model).frame(width: 800, height: 700))
         for p in SettingsSheet.Page.allCases { try draw("settings-\(p)", SettingsSheet(backup: model, page: p)) }
+        var some = ChangeList()
+        some.changes = [Change(id: 1, path: source + "/folder/file.txt", kind: .changed, size: 1200), Change(id: 2, path: source + "/folder/new.txt", kind: .renamed, size: 80, from: source + "/folder/old.txt"), Change(id: 3, path: source + "/folder/other.txt", kind: .new, size: 5)]
+        model.untick([source + "/folder/file.txt", source + "/folder/new.txt"])
+        try draw("changes-excluded", ChangesView(backup: model, activity: try XCTUnwrap(model.activity.first), tab: .constant(.all), list: some).frame(width: 780, height: 200))
         let home = NSHomeDirectory(), unticked = ["/Library/Application Support/Google/Chrome", "/Library/Mail", "/Documents/notes.txt"].map { home + $0 }
         try draw("settings-exclusions-paths", ExclusionsPage(config: .constant(model.config), patterns: .constant(""), folders: .constant(FolderSelection(included: [home], excluded: unticked)), showsPaths: true)
             .frame(width: 540, height: 460))

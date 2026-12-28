@@ -83,9 +83,9 @@ extension Backup {
     public static func notAllowed(in warnings: [String], _ config: BackupConfig) -> [String] { notAllowed(Failure.sorted(from: warnings).failures, config) }
 
     public static func notAllowed(_ failures: [Failure], _ config: BackupConfig) -> [String] {
-        let left = Set(config.excludedPaths), sources = Set(config.sources)
+        let left = config.leftOut(of: failures), sources = Set(config.sources)
         return failures.filter { f in
-            [EACCES, EPERM].contains(f.code) && !f.isAboutAttributes && !sources.contains(f.path) && isInside(f.path, sources) && !isInside(f.path, left)
+            [EACCES, EPERM].contains(f.code) && !f.isAboutAttributes && !sources.contains(f.path) && isInside(f.path, sources) && !left.contains(f.id)
         }.map(\.path).sorted()
     }
 }

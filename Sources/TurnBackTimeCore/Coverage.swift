@@ -40,13 +40,18 @@ extension BackupConfig {
     /// These settings without some files and folders in the sources.
     public func leavingOut(_ paths: [String]) -> BackupConfig {
         var new = self
-        new.excludedPaths = Set((excludedPaths + paths).filter { p in !paths.contains { p.hasPrefix($0 + "/") } }).sorted()
+        let added = Set(paths)
+        new.excludedPaths = added.union(excludedPaths).filter { !Backup.isInside(($0 as NSString).deletingLastPathComponent, added) }.sorted()
         return new
     }
 
     /// Whether this file or folder is inside a source, and not left out already.
-    public func canLeaveOut(_ path: String, isFolder: Bool) -> Bool {
-        place(of: path).map { !leavesOut($0.parts, of: $0.source, isFolder: isFolder, ExcludePatterns(exclude)) } ?? false
+    public func canLeaveOut(_ path: String, isFolder: Bool) -> Bool { !excludable([(path, isFolder)]).isEmpty }
+
+    /// Those that are inside a source, and not left out already.
+    public func excludable(_ items: [(path: String, isFolder: Bool)]) -> [String] {
+        let patterns = ExcludePatterns(exclude), unticked = Set(excludedPaths)
+        return items.filter { i in place(of: i.path).map { !leavesOut($0.parts, of: $0.source, isFolder: i.isFolder, patterns, unticked) } ?? false }.map(\.path)
     }
 
     /// The folders that all of these are in and that can be excluded, the nearest first.
@@ -61,10 +66,12 @@ extension BackupConfig {
     }
 
     /// Which of these the next backup leaves out, because of an exclusion or because they are unticked.
-    public func leftOut(of failures: [Failure]) -> Set<Failure.ID> {
-        let patterns = ExcludePatterns(exclude)
-        return Set(failures.filter { f in place(of: f.path).map { leavesOut($0.parts, of: $0.source, isFolder: f.isFolder, patterns) } ?? false }.map(\.id))
+    public func leftOut(of items: [(path: String, isFolder: Bool)]) -> Set<String> {
+        let patterns = ExcludePatterns(exclude), unticked = Set(excludedPaths)
+        return Set(items.filter { i in place(of: i.path).map { leavesOut($0.parts, of: $0.source, isFolder: i.isFolder, patterns, unticked) } ?? false }.map(\.path))
     }
+
+    public func leftOut(of failures: [Failure]) -> Set<Failure.ID> { leftOut(of: failures.map { ($0.path, $0.isFolder) }) }
 
     /// The source that this is in, and the names from there. Nil for a source itself.
     private func place(of path: String) -> (source: String, parts: [String])? {
@@ -73,12 +80,12 @@ extension BackupConfig {
         return parts.isEmpty ? nil : (source, parts)
     }
 
-    private func leavesOut(_ parts: [String], of source: String, isFolder: Bool, _ patterns: ExcludePatterns) -> Bool {
+    private func leavesOut(_ parts: [String], of source: String, isFolder: Bool, _ patterns: ExcludePatterns, _ unticked: Set<String>) -> Bool {
         var here = source, rel = ""
         for (i, part) in parts.enumerated() {
             here = Disk.join(here, part)
             rel = rel.isEmpty ? part : rel + "/" + part
-            if excludedPaths.contains(here) || patterns.excludes(rel, isFolder: i < parts.count - 1 || isFolder) { return true }
+            if unticked.contains(here) || patterns.excludes(rel, isFolder: i < parts.count - 1 || isFolder) { return true }
         }
         return false
     }

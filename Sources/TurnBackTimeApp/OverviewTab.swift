@@ -217,7 +217,7 @@ struct ExclusionsPage: View {
             .padding(.top, 14)
             if showsPaths {
                 paths.background(box).frame(maxHeight: .infinity)
-                note("What you unticked under Folders, or excluded in Recovery. The next backup includes it again when you take it off this list.")
+                note("What you unticked under Folders, or excluded in Recovery or the Log. The next backup includes it again when you take it off this list.")
             } else {
                 TextEditor(text: $patterns)
                     .font(.body.monospaced())

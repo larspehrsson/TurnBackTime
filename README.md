@@ -47,6 +47,8 @@ You get a notification when something needs your attention, and otherwise hear n
 - The drive is away, and not everything fits on this Mac until it is back. This comes at most once a week.
 - A scheduled backup couldn't read something that you didn't hear about before. This comes at most once a day. In the Log,
   "Open Full Disk Access…" opens the setting that lets it read what macOS protects, and "Leave These Out…" leaves it out.
+  To exclude just one, or the folder it is in, right-click it under "Show Files". That works for every file a backup lists, not
+  only for what failed. "Choose Folders…" > "Exclusions" lists what you left out, and can include it again.
 - A scheduled cleanup failed, also after trying again, or found damage in the backup.
 - The settings can't be read, because of a mistake in the file. This comes once a day until it is solved.
 - Another computer in the same backup hasn't made one for a week, or never finished its first. This Mac sees that when it

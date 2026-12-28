@@ -215,7 +215,7 @@ struct LogDetails: View {
                 if !showsFiles || tab != .failed { Button("Show Them") { (tab, showsFiles) = (.failed, true) }.buttonStyle(.link) }
             }
         }
-        let left = Backup.notAllowed(failures, backup.config), blocked = failures.count(where: \.isProtected), needsAccess = blocked > 0 && !hasFullDiskAccess
+        let left = Backup.notAllowed(failures, backup.config), blocked = Self.blocked(failures, backup.config), needsAccess = blocked > 0 && !hasFullDiskAccess
         if needsAccess { Text(Self.hint(blocked, of: failures.count)) }
         if needsAccess || !left.isEmpty {
             HStack(spacing: 10) {
@@ -230,6 +230,12 @@ struct LogDetails: View {
 
     /// More than this only get one line. The list has them all.
     static let fewFailures = 5
+
+    /// What Full Disk Access would add to the next backup, so not what is excluded by now.
+    static func blocked(_ failures: [Failure], _ config: BackupConfig) -> Int {
+        let left = config.leftOut(of: failures)
+        return failures.count { $0.isProtected && !left.contains($0.id) }
+    }
 
     static func hint(_ blocked: Int, of all: Int) -> String {
         "macOS only lets apps with Full Disk Access read \(blocked < all ? "\(blocked.formatted()) of these" : all == 1 ? "this" : "these"). Turn that on for TurnBackTime, and open the app again. The next backup then includes \(blocked == 1 ? "it" : "them")."
