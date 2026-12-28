@@ -1013,6 +1013,54 @@ final class AppTests: XCTestCase {
         window.contentView?.display()
     }
 
+    /// What couldn't be read has a list of its own, and stays there when it can be read again.
+    @MainActor func testFailedFiles() throws {
+        let model = try makeBackup()
+        try write("folder/secret.txt", "secret")
+        let secret = source + "/folder/secret.txt"
+        chmod(secret, 0)
+        model.backUp()
+        wait("backup") { !model.isBusy }
+        let last = try XCTUnwrap(model.activity.first), failures = Failure.sorted(from: last.warnings).failures
+        XCTAssertEqual(failures.map(\.path), [secret])
+        XCTAssertEqual(LogDetails.describe(failures), "1 file couldn't be read")
+        XCTAssertEqual(LogDetails.describe(failures + [Failure(path: "/a", isFolder: true, code: EPERM), Failure(path: "/b", isFolder: true, code: EPERM)]), "2 folders and 1 file couldn't be read")
+        let changed = (0..<3).map { Failure(path: "/c\($0)", isFolder: false, code: nil) }
+        XCTAssertEqual(LogDetails.describe(changed), "3 files changed while they were being backed up. The next backup will read them again")
+        XCTAssertEqual(LogDetails.describe(failures + changed.prefix(1)), "1 file couldn't be read. 1 file changed while it was being backed up. The next backup will read it again")
+        for (blocked, all, start, end) in [(1, 1, "this.", "it."), (3, 3, "these.", "them."), (1, 3, "1 of these.", "it."), (2, 3, "2 of these.", "them.")] {
+            let hint = LogDetails.hint(blocked, of: all)
+            XCTAssertTrue(hint.hasPrefix("macOS only lets apps with Full Disk Access read \(start) ") && hint.hasSuffix(" The next backup then includes \(end)"), hint)
+        }
+        chmod(secret, 0o644)
+        let before = model.config
+        model.leaveOut([secret])
+        XCTAssertEqual(model.message?.title, "TurnBackTime can read this now")
+        XCTAssertEqual(model.config.excludedPaths, before.excludedPaths)
+
+        // With one and with many, of a backup that finished and of one that didn't.
+        var many = last, stopped = last
+        many.warnings = (0..<300).map { "Can't open folder \(source)/\($0): Operation not permitted" }
+        (stopped.run, stopped.error, stopped.cancelled) = (nil, "Stopped", true)
+        var changing = last
+        changing.warnings = (0..<25).map { "\(source)/\($0) changed while it was being backed up. The next backup will read it again" }
+        for a in [last, many, stopped, changing] {
+            for tab in [ChangesView.Tab.all, .failed, .only(.renamed)] {
+                show(ChangesView(backup: model, activity: a, tab: .constant(tab)))
+            }
+            for access in [true, false] { show(LogDetails(backup: model, entry: LogEntry(id: .init(started: a.started, number: 0), activity: a), hasFullDiskAccess: access)) }
+        }
+    }
+
+    @MainActor private func show(_ view: some View) {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = NSHostingView(rootView: view)
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.contentView?.display()
+    }
+
     /// A cleanup gets a line in the log, and changes nothing about when the last backup was.
     @MainActor func testCleanupInTheLog() throws {
         let model = try makeBackup()
@@ -1241,7 +1289,7 @@ final class AppTests: XCTestCase {
             (4, { _ in }),
             (5, { ($0.run!.newFiles, $0.offline, $0.run!.bytesRead, $0.run!.bytesStored) = (2, true, 9_100_000, 9_000_000) }),
             (26, { ($0.run, $0.error) = (nil, "The disk is full. Make room on nas/storage, or clean up old versions of this backup, and then try it again") }),
-            (28, { $0.run!.changedFiles = 1; $0.run!.bytesRead = 700_000; $0.run!.bytesStored = 120_000; $0.warnings = ["Can't read ~/Documents/secret.txt: Permission denied"] }),
+            (28, { $0.run!.changedFiles = 1; $0.run!.bytesRead = 700_000; $0.run!.bytesStored = 120_000; $0.warnings = ["Can't open \(NSHomeDirectory())/Documents/secret.txt: Permission denied"] }),
             (52, { ($0.run!.newFiles, $0.run!.bytesRead, $0.run!.bytesStored, $0.started) = (123_553, 141_486_090_900, 127_847_111_100, $0.finished - 4000) }),
         ] as [(Double, (inout Activity) -> Void)]).enumerated() {
             let finished = Date() - hours * 3600
@@ -1269,6 +1317,24 @@ final class AppTests: XCTestCase {
         try draw("details", BackupView(backup: model).frame(width: 640, height: 560))
         UserDefaults.standard.set(false, forKey: "details")
         try draw("log", LogTab(backup: log).frame(width: 800, height: 460))
+        var failed = try XCTUnwrap(log.log.first { $0.warnings.count == 1 && $0.run != nil })
+        failed.warnings += ["Accounts", "Application Support/AddressBook", "Application Support/Firefox", "Application Support/Google/Chrome", "Containers/com.apple.Notes", "Containers/com.apple.Safari"]
+            .map { "Can't open folder \(NSHomeDirectory())/Library/\($0): Operation not permitted" }
+        failed.warnings.append("\(NSHomeDirectory())/Library/Application Support/notes.db changed while it was being backed up. The next backup will read it again")
+        try draw("failed", ChangesView(backup: log, activity: failed, tab: .constant(.failed)).frame(width: 780, height: 260))
+        for (name, access, count) in [("failed-log", false, 8), ("failed-log-few", false, 3), ("failed-log-allowed", true, 8)] {
+            var a = failed
+            a.warnings = Array(a.warnings.prefix(count)).map { $0.replacingOccurrences(of: NSHomeDirectory(), with: source) }
+            try draw(name, LogDetails(backup: log, entry: LogEntry(id: .init(started: a.started, number: 0), activity: a), hasFullDiskAccess: access).frame(width: 640).padding(20))
+        }
+        (failed.run!.newFiles, failed.run!.changedFiles, failed.run!.removedFiles, failed.renamedFiles) = (290_837, 12_345, 1_234, 123)
+        for width in [560, 780, 1000] as [CGFloat] { try draw("failed-\(Int(width))", ChangesView(backup: log, activity: failed, tab: .constant(.failed)).frame(width: width, height: 200)) }
+        failed.warnings = (0..<25).map { "\(NSHomeDirectory())/Library/Application Support/zen/Profiles/Default/storage/\($0).sqlite changed while it was being backed up. The next backup will read it again" }
+        (failed.run!.newFiles, failed.run!.changedFiles, failed.run!.removedFiles, failed.renamedFiles) = (15, 133, 4, 0)
+        try draw("changed", ChangesView(backup: log, activity: failed, tab: .constant(.failed)).frame(width: 790, height: 200))
+        try draw("changed-log", LogDetails(backup: log, entry: LogEntry(id: .init(started: failed.started, number: 0), activity: failed)).frame(width: 640).padding(20))
+        failed.warnings = (0..<Activity.mostWarnings).map { "Can't open folder \(NSHomeDirectory())/Library/Containers/app \($0)/Data: Operation not permitted" }
+        try draw("failed-many", ChangesView(backup: log, activity: failed, tab: .constant(.failed)).frame(width: 1000, height: 200))
         try draw("log-open", LogTab(backup: log, open: [lines[0].id, lines[3].id, lines[4].id]).frame(width: 640, height: 640))
         try draw("versions", VersionsSheet(backup: model, path: source + "/folder/file.txt"))
         try draw("settings-exclusions-before", SettingsSheet(backup: model, page: .exclusions))

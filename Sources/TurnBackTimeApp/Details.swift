@@ -4,6 +4,7 @@ import TurnBackTimeCore
 /// Above the bottom bar: what the backup is doing, and afterwards what it did.
 struct DetailsPanel: View {
     @ObservedObject var backup: BackupModel
+    @State private var tab = ChangesView.Tab.all
 
     var body: some View {
         if case .backup(let report) = backup.work {
@@ -18,38 +19,56 @@ struct DetailsPanel: View {
                 }
             }
         } else if let last = backup.activity.first(where: { $0.run != nil }) {
-            ChangesView(backup: backup, activity: last)
+            ChangesView(backup: backup, activity: last, tab: $tab)
         } else {
             Text("After a backup, this shows what it did.").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }
 
-/// What one backup did with every file.
+/// What one backup did with every file, and what went wrong.
 struct ChangesView: View {
+    enum Tab: Hashable { case all, only(Change.Kind), failed }
+
     @ObservedObject var backup: BackupModel
     var activity: Activity
+    @Binding var tab: Tab
     @State var list: ChangeList?
-    @State private var kind: Change.Kind?
     @State private var order = [KeyPathComparator(\Change.path)]
 
     var body: some View {
+        let failures = Failure.sorted(from: activity.warnings).failures
+        let tabs = tabs(failures), tab = tabs.contains(tab) ? tab : tabs[0]
         VStack(spacing: 0) {
             HStack {
-                Picker("Show", selection: $kind) {
-                    Text("All").tag(Change.Kind?.none)
-                    ForEach(kinds, id: \.self) { Text("\($0.title) (\(counted.count($0).formatted()))").tag(Optional($0)) }
+                let picker = Picker("Show", selection: Binding(get: { tab }, set: { self.tab = $0 })) {
+                    ForEach(tabs, id: \.self) { Text(title($0, failures)) }
                 }
-                .pickerStyle(.segmented).labelsHidden().fixedSize()
-                Spacer()
-                if let note { Text(note).font(.callout).foregroundStyle(.secondary).lineLimit(1) }
+                .labelsHidden().fixedSize()
+                // Large numbers don't fit next to each other in a small window.
+                ViewThatFits(in: .horizontal) {
+                    picker.pickerStyle(.segmented)
+                    picker.pickerStyle(.menu)
+                }
+                .layoutPriority(1)
+                Spacer(minLength: 0)
+                if tab == .failed {
+                    if activity.warnings.count >= Activity.mostWarnings {
+                        Text("There can be more").font(.callout).foregroundStyle(.secondary).lineLimit(1).help("The log keeps the first \(Activity.mostWarnings) warnings of a backup")
+                    }
+                } else if let note { Text(note).font(.callout).foregroundStyle(.secondary).lineLimit(1).help(note) }
             }
             .padding(.horizontal, 18).padding(.vertical, 6)
             Divider()
-            if shown.isEmpty {
-                Text(list == nil ? "Reading…" : "No files").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+            if tab == .failed {
+                FailuresTable(failures: failures)
             } else {
-                ChangesTable(backup: backup, changes: shown, order: $order)
+                let shown = shown(tab)
+                if shown.isEmpty {
+                    Text(list == nil ? "Reading…" : "No files").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ChangesTable(backup: backup, changes: shown, order: $order)
+                }
             }
         }
         .task(id: activity.started) {
@@ -58,7 +77,7 @@ struct ChangesView: View {
         }
     }
 
-    private var shown: [Change] { (list?.changes ?? []).filter { kind == nil || $0.kind == kind }.sorted(using: order) }
+    private func shown(_ tab: Tab) -> [Change] { (list?.changes ?? []).filter { tab == .all || tab == .only($0.kind) }.sorted(using: order) }
 
     /// Older versions didn't write down what was renamed, but the list knows.
     private var counted: Activity {
@@ -67,7 +86,20 @@ struct ChangesView: View {
         return a
     }
 
-    private var kinds: [Change.Kind] { Change.Kind.allCases.filter { $0 != .renamed || counted.count($0) > 0 } }
+    /// Never empty. A backup that didn't finish has no list of what it did.
+    private func tabs(_ failures: [Failure]) -> [Tab] {
+        let kinds = Change.Kind.allCases.filter { $0 != .renamed || counted.count($0) > 0 }
+        let done = activity.run == nil ? [] : [.all] + kinds.map(Tab.only)
+        return done + (failures.isEmpty && !done.isEmpty ? [] : [.failed])
+    }
+
+    private func title(_ tab: Tab, _ failures: [Failure]) -> String {
+        switch tab {
+        case .all: "All"
+        case .only(let kind): "\(kind.title) (\(counted.count(kind).formatted()))"
+        case .failed: "Failed (\(failures.count.formatted()))"
+        }
+    }
 
     private var note: String? {
         guard let list, let run = activity.run else { return nil }
@@ -114,6 +146,40 @@ private struct ChangesTable: View {
     }
 
     private func paths(_ ids: Set<Change.ID>) -> [String] { changes.filter { ids.contains($0.id) }.map(\.path) }
+}
+
+/// What a backup couldn't read, or not well, and why.
+private struct FailuresTable: View {
+    var failures: [Failure]
+    @State private var order = [KeyPathComparator(\Failure.path)]
+    @State private var selected: Set<Failure.ID> = []
+
+    var body: some View {
+        Table(failures.sorted(using: order), selection: $selected, sortOrder: $order) {
+            TableColumn("Name", value: \.name) { f in
+                Label { Text(f.name).lineLimit(1).truncationMode(.middle) } icon: { Image(systemName: f.isFolder ? "folder.fill" : "doc.fill").foregroundStyle(.orange) }
+                    .help(f.isFolder ? "Folder" : "File")
+            }
+            .width(min: 120, ideal: 160)
+            TableColumn("Folder", value: \.path) { f in
+                Text(OverviewTab.short(f.folder)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(f.path)
+            }
+            .width(min: 120, ideal: 170)
+            TableColumn("Why", value: \.reason) { f in Text(f.reason).foregroundStyle(.secondary).lineLimit(1).help(f.reason) }
+                .width(min: 80, ideal: 165)
+        }
+        .contextMenu(forSelectionType: Failure.ID.self) { paths in
+            Button("Show in Finder") { show(paths) }.disabled(paths.isEmpty)
+        } primaryAction: { show($0) }
+    }
+
+    /// Finder can show where it is, even when nobody can look into it.
+    private func show(_ paths: Set<Failure.ID>) { NSWorkspace.shared.activateFileViewerSelecting(paths.map { URL(fileURLWithPath: $0) }) }
+}
+
+extension Failure {
+    var name: String { (path as NSString).lastPathComponent }
+    var folder: String { (path as NSString).deletingLastPathComponent }
 }
 
 extension Change {

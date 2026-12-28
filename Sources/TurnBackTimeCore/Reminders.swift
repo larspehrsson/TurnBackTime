@@ -70,22 +70,6 @@ extension Home {
 
 extension Backup {
     static let readsAgain = " changed while it was being backed up. The next backup will read it again"
-
-    /// Files and folders in the sources that macOS didn't let us read, from the warnings of a backup.
-    public static func notAllowed(in warnings: [String], _ config: BackupConfig) -> [String] {
-        var paths: Set<String> = [], attributes: Set<String> = []
-        for w in warnings {
-            guard let end = [EACCES, EPERM].map({ ": " + String(cString: strerror($0)) }).first(where: w.hasSuffix),
-                let start = ["Can't read attributes of ", "Can't open folder ", "Can't list folder ", "Can't open ", "Can't read "].first(where: w.hasPrefix) else { continue }
-            let path = String(w.dropFirst(start.count).dropLast(end.count))
-            if start.contains("attributes") { attributes.insert(path) } else { paths.insert(path) }
-        }
-        // What is in such a folder can still be in the backup.
-        var s = stat()
-        paths.formUnion(attributes.filter { lstat($0, &s) == 0 && s.kind != S_IFDIR })
-        let left = config.excludedPaths
-        return paths.filter { p in config.sources.contains { p.hasPrefix($0 == "/" ? $0 : $0 + "/") } && !left.contains { p == $0 || p.hasPrefix($0 + "/") } }.sorted()
-    }
 }
 
 /// Decides what the user hears about one backup, and when. What was said is written down, because

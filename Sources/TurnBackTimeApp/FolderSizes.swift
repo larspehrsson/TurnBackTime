@@ -32,7 +32,7 @@ final class FolderSizes: ObservableObject {
     /// How deep in a measured folder the sizes are kept. Deeper ones are measured when they are looked at.
     private static let depth = 3
 
-    init(_ rules: Rules, home: String = NSHomeDirectory(), seesEverything: Bool = FolderSizes.hasFullDiskAccess) {
+    init(_ rules: Rules, home: String = NSHomeDirectory(), seesEverything: Bool = FullDiskAccess.isOn) {
         (self.rules, self.home, self.seesEverything) = (rules, home, seesEverything)
         queue.maxConcurrentOperationCount = 4
         queue.qualityOfService = .utility
@@ -48,13 +48,6 @@ final class FolderSizes: ObservableObject {
         let new = FolderSizes(rules)
         last = new
         return new
-    }
-
-    /// Only a program with that permission can read this file. macOS doesn't ask about it.
-    static var hasFullDiskAccess: Bool {
-        let file = open(NSHomeDirectory() + "/Library/Application Support/com.apple.TCC/TCC.db", O_RDONLY)
-        if file >= 0 { close(file) }
-        return file >= 0
     }
 
     // MARK: What macOS asks about

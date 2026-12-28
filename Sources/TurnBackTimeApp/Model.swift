@@ -438,11 +438,14 @@ final class BackupModel: ObservableObject, Identifiable {
     }
 
     /// Files that can't be read anyway, after a yes, so that the warnings about them stop.
-    func leaveOut(_ paths: [String]) {
+    func leaveOut(_ failed: [String]) {
+        // The log can be from before the user allowed it.
+        let paths = failed.filter { !Failure.canRead($0) }
+        if paths.isEmpty { return message = Message(title: "TurnBackTime can read \(failed.count == 1 ? "this" : "these") now", text: "The next backup includes \(failed.count == 1 ? "it" : "them").") }
         let alert = NSAlert()
         alert.messageText = paths.count == 1 ? "Leave out “\((paths[0] as NSString).lastPathComponent)” from now on?" : "Leave out these \(paths.count.formatted()) items from now on?"
         alert.informativeText = paths.prefix(8).map(OverviewTab.short).joined(separator: "\n") + (paths.count > 8 ? "\nand \((paths.count - 8).formatted()) more" : "")
-            + "\n\nmacOS doesn't let TurnBackTime read \(paths.count == 1 ? "it" : "them"). What was backed up earlier is kept like deleted files. Tick \(paths.count == 1 ? "it" : "them") under Choose Folders to change this."
+            + "\n\nmacOS doesn't let TurnBackTime read \(paths.count == 1 ? "it" : "them"). \(FullDiskAccess.isOn ? "" : "To back \(paths.count == 1 ? "it" : "them") up, turn on Full Disk Access instead. ")What was backed up earlier is kept like deleted files. Tick \(paths.count == 1 ? "it" : "them") under Choose Folders to change this."
         alert.addButton(withTitle: "Leave Out")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }

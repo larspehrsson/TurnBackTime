@@ -368,7 +368,7 @@ public final class Backup {
     // MARK: Paths
 
     /// Whether `path` is one of the folders, or somewhere in one.
-    private static func isInside(_ path: String, _ folders: Set<String>) -> Bool {
+    static func isInside(_ path: String, _ folders: Set<String>) -> Bool {
         if folders.isEmpty { return false }
         var p = path
         while true {

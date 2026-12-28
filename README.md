@@ -34,7 +34,8 @@ are only on this Mac, it waits: the old versions may be all there is. Nothing is
 Mac is more than a day ahead of the drive's, because then versions look older than they are.
 
 The Log tab has a line for every backup, cleanup and restore. Click one to see what it did. For a restore, that is what was
-restored, from which backup, and where it went. Opening or comparing an old version isn't one.
+restored, from which backup, and where it went. Opening or comparing an old version isn't one. What a backup couldn't read,
+and what changed while it was being read, is under "Show Files", in "Failed". If that is because the app doesn't have Full Disk Access, the Log says so.
 
 ![The Log tab, with one of the backups opened](docs/log.png)
 
@@ -45,7 +46,7 @@ You get a notification when something needs your attention, and otherwise hear n
 - A scheduled backup failed, also after trying again.
 - The drive is away, and not everything fits on this Mac until it is back. This comes at most once a week.
 - A scheduled backup couldn't read something that you didn't hear about before. This comes at most once a day. In the Log,
-  "Leave These Out…" leaves out what macOS doesn't let it read.
+  "Open Full Disk Access…" opens the setting that lets it read what macOS protects, and "Leave These Out…" leaves it out.
 - A scheduled cleanup failed, also after trying again, or found damage in the backup.
 - The settings can't be read, because of a mistake in the file. This comes once a day until it is solved.
 - Another computer in the same backup hasn't made one for a week, or never finished its first. This Mac sees that when it

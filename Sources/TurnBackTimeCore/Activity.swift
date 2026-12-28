@@ -63,7 +63,7 @@ public struct Activity: Codable {
     }
 
     /// More than this aren't written down.
-    static let mostWarnings = 200
+    public static let mostWarnings = 200
     static let mostPaths = 50
 
     public init(started: Date, finished: Date, run: RunInfo? = nil) {

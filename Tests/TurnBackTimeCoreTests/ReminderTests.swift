@@ -303,6 +303,43 @@ final class ReminderTests: XCTestCase {
                                          BackupConfig(name: "Test", destination: s.destination, sources: [source])), [source + "/a"])
     }
 
+    /// The list of what couldn't be read is made from the text in the log.
+    func testFailures() throws {
+        let s = try Sandbox()
+        for name in ["fine", "secret: 1", "folder/x"] { try s.write(name, name) }
+        s.config.sources.append(s.root + "/not there")
+        _ = try s.create()
+        chmod(s.source + "/secret: 1", 0)
+        chmod(s.source + "/folder", 0)
+        defer { for name in ["secret: 1", "folder"] { chmod(s.source + "/" + name, 0o755) } }
+        let warnings = try s.backup().warnings, (failures, others) = Failure.sorted(from: warnings)
+        XCTAssertEqual(others, [])
+        XCTAssertEqual(failures.map(\.path), [s.root + "/not there", s.source + "/folder", s.source + "/secret: 1"], "\(warnings)")
+        XCTAssertEqual(failures.map(\.code), [ENOENT, EACCES, EACCES])
+        XCTAssertEqual(failures.map(\.isFolder), [true, true, false])
+        XCTAssertEqual(failures.map(\.isProtected), [false, false, false])
+        XCTAssertEqual(Backup.notAllowed(failures, s.config), [s.source + "/folder", s.source + "/secret: 1"])
+
+        let mail = "/Users/a/Library/Mail"
+        let more = Failure.sorted(from: [
+            "Can't read attributes of \(mail): Permission denied", "Can't open folder \(mail): Operation not permitted", "Can't read attributes of \(mail): Permission denied",
+            "/Users/a/x" + Backup.readsAgain, "Can't read /Users/a/x: something else", "Skipped /Users/a/disk: it is on another disk. Add it as a source to back it up",
+            "Can't read \(s.source)/fine: Input/output error", "Can't read attributes of \(s.source)/fine: Operation not permitted", "Can't read attributes of \(s.source): Permission denied",
+        ])
+        XCTAssertEqual(more.others.count, 2)
+        XCTAssertEqual(Set(more.failures.map(\.path)), [mail, s.source, s.source + "/fine", "/Users/a/x"])
+        let changed = try XCTUnwrap(more.failures.first { $0.path == "/Users/a/x" })
+        XCTAssertTrue(changed.isChanged && !changed.isProtected && !changed.isFolder && changed.reason == "Changed during the backup")
+        XCTAssertEqual(Backup.notAllowed([Failure(path: s.source + "/fine", isFolder: false, code: nil)], s.config), [], "it can be read")
+        XCTAssertEqual(["fine", "secret: 1", "folder", "not there"].map { Failure.canRead(s.source + "/" + $0) }, [true, false, false, false])
+        symlink("nowhere", s.source + "/link")
+        XCTAssertTrue(Failure.canRead(s.source + "/link") && Failure.canRead(s.source))
+        let one = try XCTUnwrap(more.failures.first { $0.path == mail })
+        XCTAssertTrue(one.isFolder && one.isProtected && one.reason == "Protected by macOS", "that it can't be opened says more")
+        XCTAssertEqual(more.failures.first { $0.path == s.source + "/fine" }?.reason, "Input/output error")
+        XCTAssertEqual(more.failures.first { $0.path == s.source }?.isFolder, true)
+    }
+
     /// The backup is complete then, so nobody has to hear about it.
     func testNoCopyOfTheCatalog() throws {
         let s = try Sandbox()
