@@ -946,6 +946,46 @@ final class AppTests: XCTestCase {
         XCTAssertFalse(answered)
     }
 
+    /// Longer names and lists fit when the settings are larger.
+    @MainActor func testSettingsCanBeResized() throws {
+        struct Host: View {
+            var backup: BackupModel
+            @State var isOpen = true
+            var body: some View { Color.clear.frame(width: 900, height: 700).sheet(isPresented: $isOpen) { SettingsSheet(backup: backup, page: .exclusions) } }
+        }
+        let model = try makeBackup()
+        let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 900, height: 700), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: Host(backup: model).environmentObject(AppModel(home: model.home)))
+        window.orderBack(nil)
+        defer { window.close() }
+        wait("sheet") { window.attachedSheet != nil }
+        let sheet = try XCTUnwrap(window.attachedSheet)
+        RunLoop.main.run(until: Date() + 0.7)
+        XCTAssertTrue(sheet.styleMask.contains(.resizable))
+        NotificationCenter.default.post(name: NSWindow.willStartLiveResizeNotification, object: sheet)
+        RunLoop.main.run(until: Date() + 0.3)
+        XCTAssertEqual(sheet.contentMinSize, ResizableSheet.minimum)
+        XCTAssertEqual(sheet.contentView?.frame.size, ResizableSheet.minimum)
+        // Another page doesn't change the size back.
+        let larger = NSSize(width: 1000, height: 640)
+        sheet.setContentSize(larger)
+        func table(_ view: NSView) -> NSTableView? { view as? NSTableView ?? view.subviews.lazy.compactMap(table).first }
+        let pages = try XCTUnwrap(sheet.contentView.flatMap(table))
+        XCTAssertEqual(pages.numberOfRows, SettingsSheet.Page.allCases.count)
+        for row in 0..<pages.numberOfRows {
+            pages.selectRowIndexes([row], byExtendingSelection: false)
+            RunLoop.main.run(until: Date() + 0.3)
+            XCTAssertEqual(sheet.contentView?.frame.size, larger, SettingsSheet.Page.allCases[row].rawValue)
+        }
+
+        let screen = NSSize(width: 1500, height: 900)
+        XCTAssertEqual(ResizableSheet.size(saved: nil, screen: screen), ResizableSheet.minimum)
+        XCTAssertEqual(ResizableSheet.size(saved: NSStringFromSize(larger), screen: screen), larger)
+        XCTAssertEqual(ResizableSheet.size(saved: "{3000, 100}", screen: screen), NSSize(width: 1500, height: 520))
+        XCTAssertEqual(ResizableSheet.size(saved: "nonsense", screen: nil), ResizableSheet.minimum)
+    }
+
     func testLeavingOut() {
         var c = BackupConfig(name: "a", destination: "/b", sources: ["/s"], excludedPaths: ["/s/x/1", "/s/x1", "/s/y"])
         c = c.leavingOut(["/s/x", "/s/z", "/s/y"])
@@ -1425,10 +1465,9 @@ final class AppTests: XCTestCase {
         UserDefaults.standard.set("Backup", forKey: "tab")
         try draw("scheduled", BackupView(backup: model).frame(width: 800, height: 700))
         for p in SettingsSheet.Page.allCases { try draw("settings-\(p)", SettingsSheet(backup: model, page: p)) }
-        var some = ChangeList()
-        some.changes = [Change(id: 1, path: source + "/folder/file.txt", kind: .changed, size: 1200), Change(id: 2, path: source + "/folder/new.txt", kind: .renamed, size: 80, from: source + "/folder/old.txt"), Change(id: 3, path: source + "/folder/other.txt", kind: .new, size: 5)]
-        model.untick([source + "/folder/file.txt", source + "/folder/new.txt"])
-        try draw("changes-excluded", ChangesView(backup: model, activity: try XCTUnwrap(model.activity.first), tab: .constant(.all), list: some).frame(width: 780, height: 200))
+        model.untick([source + "/folder/file.txt"])
+        try draw("changes-excluded", ChangesView(backup: model, activity: try XCTUnwrap(model.activity.last { $0.run != nil }), tab: .constant(.all)).frame(width: 780, height: 200))
+        try draw("settings-large", SettingsSheet(backup: model, page: .folders).frame(width: 1000, height: 640))
         let home = NSHomeDirectory(), unticked = ["/Library/Application Support/Google/Chrome", "/Library/Mail", "/Documents/notes.txt"].map { home + $0 }
         try draw("settings-exclusions-paths", ExclusionsPage(config: .constant(model.config), patterns: .constant(""), folders: .constant(FolderSelection(included: [home], excluded: unticked)), showsPaths: true)
             .frame(width: 540, height: 460))

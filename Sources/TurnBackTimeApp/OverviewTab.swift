@@ -121,6 +121,8 @@ struct SettingsSheet: View {
     @State private var folders: FolderSelection
     @State private var patterns: String
     @State private var problem: String?
+    /// To open with. Without it, SwiftUI makes room for the longest text on one line.
+    @State private var size = ResizableSheet.size(saved: UserDefaults.standard.string(forKey: ResizableSheet.key), screen: NSScreen.main?.visibleFrame.size)
     @Environment(\.dismiss) private var dismiss
 
     init(backup: BackupModel, page: Page) {
@@ -159,7 +161,9 @@ struct SettingsSheet: View {
             }
             .padding(14)
         }
-        .frame(width: 720, height: 520)
+        .frame(minWidth: ResizableSheet.minimum.width, idealWidth: size.width, maxWidth: .infinity,
+               minHeight: ResizableSheet.minimum.height, idealHeight: size.height, maxHeight: .infinity)
+        .background(ResizableSheet())
         .onAppear { backup.isEditing = true }
         .onDisappear { backup.isEditing = false }
     }
@@ -184,6 +188,37 @@ struct SettingsSheet: View {
             model.updateAgent()
             dismiss()
         } catch { problem = "\(error)" }
+    }
+}
+
+/// SwiftUI has no sheet that the user can resize. This also remembers the size that it was given.
+struct ResizableSheet: NSViewRepresentable {
+    static let minimum = NSSize(width: 720, height: 520), key = "settingsSize"
+
+    func makeNSView(context: Context) -> NSView { Finder() }
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    /// The size to open with. What was saved can be from a larger screen.
+    static func size(saved: String?, screen: NSSize?) -> NSSize {
+        let size = saved.map(NSSizeFromString) ?? minimum, screen = screen ?? minimum
+        return NSSize(width: max(minimum.width, min(size.width, screen.width)), height: max(minimum.height, min(size.height, screen.height)))
+    }
+
+    private final class Finder: NSView {
+        override func viewDidMoveToWindow() {
+            guard let window else { return }
+            window.styleMask.insert(.resizable)
+            NotificationCenter.default.addObserver(self, selector: #selector(resizes), name: NSWindow.willStartLiveResizeNotification, object: window)
+            NotificationCenter.default.addObserver(self, selector: #selector(resized), name: NSWindow.didEndLiveResizeNotification, object: window)
+        }
+
+        /// Not when it opens: SwiftUI takes the minimum away again then.
+        @objc private func resizes() { window?.contentMinSize = minimum }
+
+        @objc private func resized() {
+            guard let window else { return }
+            UserDefaults.standard.set(NSStringFromSize(window.contentRect(forFrameRect: window.frame).size), forKey: key)
+        }
     }
 }
 
