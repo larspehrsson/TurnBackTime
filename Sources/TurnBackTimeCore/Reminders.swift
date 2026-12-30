@@ -70,6 +70,7 @@ extension Home {
 
 extension Backup {
     static let readsAgain = " changed while it was being backed up. The next backup will read it again"
+    static let otherDisk = (start: "Skipped ", end: ": it is on another disk. Add it as a source to back it up")
 }
 
 /// Decides what the user hears about one backup, and when. What was said is written down, because

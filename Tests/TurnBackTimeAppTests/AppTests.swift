@@ -1132,6 +1132,13 @@ final class AppTests: XCTestCase {
         let changed = (0..<3).map { Failure(path: "/c\($0)", isFolder: false, code: nil) }
         XCTAssertEqual(LogDetails.describe(changed), "3 files changed while they were being backed up. The next backup will read them again")
         XCTAssertEqual(LogDetails.describe(failures + changed.prefix(1)), "1 file couldn't be read. 1 file changed while it was being backed up. The next backup will read it again")
+        let mounted = Failure(path: source + "/DeviceFS", isFolder: true, code: nil, isOtherDisk: true)
+        XCTAssertEqual(mounted.warning, "Skipped \(source)/DeviceFS: it is on another disk. Add it as a source to back it up")
+        XCTAssertEqual(LogDetails.describe(failures + [mounted]), "1 file couldn't be read. 1 folder skipped because it is on another disk")
+        XCTAssertEqual(ExcludeMenu([mounted], model).items, [mounted.path])
+        XCTAssertEqual(ChangesView.defaultTab(for: last), .failed, "opens to Failed even when files changed too")
+        var clean = last; clean.warnings = []
+        XCTAssertEqual(ChangesView.defaultTab(for: clean), .all)
         for (blocked, all, start, end) in [(1, 1, "this.", "it."), (3, 3, "these.", "them."), (1, 3, "1 of these.", "it."), (2, 3, "2 of these.", "them.")] {
             let hint = LogDetails.hint(blocked, of: all)
             XCTAssertTrue(hint.hasPrefix("macOS only lets apps with Full Disk Access read \(start) ") && hint.hasSuffix(" The next backup then includes \(end)"), hint)

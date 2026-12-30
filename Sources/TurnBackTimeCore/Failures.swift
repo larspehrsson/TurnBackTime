@@ -5,26 +5,37 @@ import Foundation
 public struct Failure: Identifiable, Hashable, Sendable {
     public var path: String
     public var isFolder: Bool
-    /// The errno. See `reason` for what it means. Nil when it changed while it was read: the copy can then be
-    /// part old and part new.
+    /// The errno. See `reason` for what it means. Nil when it changed while it was read, or is on another disk.
     public var code: Int32?
+    /// Skipped because it is on another disk or mounted volume.
+    public var isOtherDisk = false
     /// Only dates, permissions and the like of a folder, so what is in it can still be in the backup.
     var isAboutAttributes = false
 
     public var id: String { path }
 
-    public var isChanged: Bool { code == nil }
+    public var isChanged: Bool { code == nil && !isOtherDisk }
 
     /// By macOS itself. That is something else than a file of another user, which nothing here can solve.
     public var isProtected: Bool { code == EPERM }
 
     public var reason: String {
-        switch code {
+        if isOtherDisk { return "On another disk" }
+        return switch code {
         case nil: "Changed during the backup"
         case EPERM: "Protected by macOS"
         case EACCES: "No permission"
         case let code?: String(cString: strerror(code))
         }
+    }
+
+    public var explanation: String {
+        isOtherDisk ? "On another disk. Add it as a source to back it up" : reason
+    }
+
+    public var warning: String {
+        if isOtherDisk { return Backup.otherDisk.start + path + Backup.otherDisk.end }
+        return isChanged ? path + Backup.readsAgain : "Can't read \(path): \(reason)"
     }
 
     /// Whether a backup could read it now.
@@ -47,6 +58,12 @@ extension Failure {
     init?(warning w: String) {
         if w.hasPrefix("/"), w.hasSuffix(Backup.readsAgain) {
             self.init(path: String(w.dropLast(Backup.readsAgain.count)), isFolder: false, code: nil)
+            return
+        }
+        if w.count > Backup.otherDisk.start.count + Backup.otherDisk.end.count, w.hasPrefix(Backup.otherDisk.start), w.hasSuffix(Backup.otherDisk.end) {
+            let path = String(w.dropFirst(Backup.otherDisk.start.count).dropLast(Backup.otherDisk.end.count))
+            guard path.hasPrefix("/") else { return nil }
+            self.init(path: path, isFolder: true, code: nil, isOtherDisk: true)
             return
         }
         if w.hasPrefix(Self.source.start), w.hasSuffix(Self.source.end), let middle = w.range(of: Self.source.middle, options: .backwards),

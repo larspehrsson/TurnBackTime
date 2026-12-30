@@ -479,7 +479,7 @@ public final class Backup {
                 continue
             }
             if isFolder && s.st_dev != device {
-                warn("Skipped \(childPath): it is on another disk. Add it as a source to back it up")
+                warn(Self.otherDisk.start + childPath + Self.otherDisk.end)
                 if let n = existing?.node { present.insert(n) }
                 continue
             }

@@ -4,7 +4,7 @@ import TurnBackTimeCore
 /// Above the bottom bar: what the backup is doing, and afterwards what it did.
 struct DetailsPanel: View {
     @ObservedObject var backup: BackupModel
-    @State private var tab = ChangesView.Tab.all
+    @State private var tab: ChangesView.Tab?
 
     var body: some View {
         if case .backup(let report) = backup.work {
@@ -19,7 +19,9 @@ struct DetailsPanel: View {
                 }
             }
         } else if let last = backup.activity.first(where: { $0.run != nil }) {
-            ChangesView(backup: backup, activity: last, tab: $tab)
+            let initial = ChangesView.defaultTab(for: last)
+            ChangesView(backup: backup, activity: last, tab: Binding(get: { tab ?? initial }, set: { tab = $0 }))
+                .onChange(of: last.started) { tab = nil }
         } else {
             Text("After a backup, this shows what it did.").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -29,6 +31,10 @@ struct DetailsPanel: View {
 /// What one backup did with every file, and what went wrong.
 struct ChangesView: View {
     enum Tab: Hashable { case all, only(Change.Kind), failed }
+
+    static func defaultTab(for activity: Activity) -> Tab {
+        Failure.sorted(from: activity.warnings).failures.isEmpty ? .all : .failed
+    }
 
     @ObservedObject var backup: BackupModel
     var activity: Activity
@@ -173,7 +179,7 @@ private struct FailuresTable: View {
             .width(min: 120, ideal: 170)
             TableColumn("Why", value: \.reason) { f in
                 let isOut = leftOut.contains(f.id)
-                Text(isOut ? "Excluded now" : f.reason).foregroundStyle(.secondary).lineLimit(1).help(isOut ? "\(f.reason). The next backup leaves it out" : f.reason)
+                Text(isOut ? "Excluded now" : f.reason).foregroundStyle(.secondary).lineLimit(1).help(isOut ? "\(f.reason). The next backup leaves it out" : f.explanation)
             }
             .width(min: 80, ideal: 165)
         }

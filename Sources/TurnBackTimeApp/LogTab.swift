@@ -143,13 +143,16 @@ struct LogDetails: View {
     @ObservedObject var backup: BackupModel
     var entry: LogEntry
     var hasFullDiskAccess = FullDiskAccess.isOn
-    @State private var showsFiles = false
-    @State private var tab = ChangesView.Tab.all
+    @State private var showsFiles = true
+    @State private var tab: ChangesView.Tab?
 
     var body: some View {
         let a = entry.activity
         // A restore and a cleanup have warnings about other things.
         let (failures, others) = a.restored == nil && a.cleanup == nil ? Failure.sorted(from: a.warnings) : ([], a.warnings)
+        let hasChanges = a.run.map { $0.newFiles + $0.changedFiles + $0.removedFiles > 0 } ?? false
+        let initialTab: ChangesView.Tab = failures.isEmpty ? .all : .failed
+        let shownTab = tab ?? initialTab
         VStack(alignment: .leading, spacing: 10) {
             if let error = a.error, !a.cancelled { Text(error).textSelection(.enabled) }
             if a.cleanup != nil, a.error == nil { Text("This deleted what no longer has to be kept by the settings under Cleanup, and made room in data files that were mostly unused.").foregroundStyle(.secondary) }
@@ -181,14 +184,16 @@ struct LogDetails: View {
                 }
                 .help("“Compressed to” is what this backup added to the drive. What was there already isn't stored again.")
             }
-            let hasChanges = a.run.map { $0.newFiles + $0.changedFiles + $0.removedFiles > 0 } ?? false
             if hasChanges || !failures.isEmpty {
                 Button(showsFiles ? "Hide Files" : "Show Files") {
-                    if !showsFiles { tab = hasChanges ? .all : .failed }
+                    if !showsFiles { tab = initialTab }
                     showsFiles.toggle()
                 }
                 .buttonStyle(.link)
-                if showsFiles { ChangesView(backup: backup, activity: a, tab: $tab).frame(height: 260).border(.separator) }
+                if showsFiles {
+                    ChangesView(backup: backup, activity: a, tab: Binding(get: { shownTab }, set: { tab = $0 }))
+                        .frame(height: 260).border(.separator)
+                }
             }
             if a.offline == true { Text("The drive wasn't there. What is new is kept on this Mac, and copied when the drive is back.") }
             if let n = a.waitingFiles {
@@ -197,7 +202,7 @@ struct LogDetails: View {
                 if !paths.isEmpty { Text(paths.joined(separator: "\n") + (n > paths.count ? "\nAnd \((n - paths.count).formatted()) more." : "")).textSelection(.enabled) }
             }
             ForEach(Array(others.enumerated()), id: \.offset) { warning($0.element) }
-            if !failures.isEmpty { failed(failures) }
+            if !failures.isEmpty { failed(failures, shownTab: shownTab) }
         }
         .font(.callout)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -206,13 +211,13 @@ struct LogDetails: View {
     private func warning(_ text: String) -> some View { Label(text, systemImage: "exclamationmark.triangle").textSelection(.enabled) }
 
     /// What couldn't be read, or not well, and what the user can do about it.
-    @ViewBuilder private func failed(_ failures: [Failure]) -> some View {
+    @ViewBuilder private func failed(_ failures: [Failure], shownTab: ChangesView.Tab) -> some View {
         if failures.count <= Self.fewFailures {
-            ForEach(failures) { warning($0.isChanged ? "\($0.path) changed while it was being backed up. The next backup will read it again" : "Can't read \($0.path): \($0.reason)") }
+            ForEach(failures) { warning($0.warning) }
         } else {
             HStack(spacing: 10) {
                 warning(Self.describe(failures))
-                if !showsFiles || tab != .failed { Button("Show Them") { (tab, showsFiles) = (.failed, true) }.buttonStyle(.link) }
+                if !showsFiles || shownTab != .failed { Button("Show Them") { (tab, showsFiles) = (.failed, true) }.buttonStyle(.link) }
             }
         }
         let left = Backup.notAllowed(failures, backup.config), blocked = Self.blocked(failures, backup.config), needsAccess = blocked > 0 && !hasFullDiskAccess
@@ -242,11 +247,14 @@ struct LogDetails: View {
     }
 
     static func describe(_ failures: [Failure]) -> String {
-        let changed = failures.count(where: \.isChanged), folders = failures.count(where: \.isFolder), files = failures.count - changed - folders
+        let changed = failures.count(where: \.isChanged), otherDisk = failures.count(where: \.isOtherDisk)
+        let folders = failures.count { $0.isFolder && !$0.isOtherDisk }, files = failures.count - changed - otherDisk - folders
         let unread = [folders > 0 ? Format.count(folders, "folder") : nil, files > 0 ? Format.count(files, "file") : nil].compactMap { $0 }
-        return [unread.isEmpty ? nil : unread.joined(separator: " and ") + " couldn't be read",
-                changed == 0 ? nil : "\(Format.count(changed, "file")) changed while \(changed == 1 ? "it was" : "they were") being backed up. The next backup will read \(changed == 1 ? "it" : "them") again"]
-            .compactMap { $0 }.joined(separator: ". ")
+        return [
+            unread.isEmpty ? nil : unread.joined(separator: " and ") + " couldn't be read",
+            otherDisk == 0 ? nil : "\(Format.count(otherDisk, "folder")) skipped because \(otherDisk == 1 ? "it is" : "they are") on another disk",
+            changed == 0 ? nil : "\(Format.count(changed, "file")) changed while \(changed == 1 ? "it was" : "they were") being backed up. The next backup will read \(changed == 1 ? "it" : "them") again",
+        ].compactMap { $0 }.joined(separator: ". ")
     }
 
     /// Which state it was, whose, and where it went.

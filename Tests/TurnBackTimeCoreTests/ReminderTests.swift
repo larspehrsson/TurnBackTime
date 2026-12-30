@@ -334,17 +334,20 @@ final class ReminderTests: XCTestCase {
         XCTAssertEqual(failures.map(\.isProtected), [false, false, false])
         XCTAssertEqual(Backup.notAllowed(failures, s.config), [s.source + "/folder", s.source + "/secret: 1"])
 
-        let mail = "/Users/a/Library/Mail"
+        let mail = "/Users/a/Library/Mail", disk = "/Users/a/disk"
         let more = Failure.sorted(from: [
             "Can't read attributes of \(mail): Permission denied", "Can't open folder \(mail): Operation not permitted", "Can't read attributes of \(mail): Permission denied",
-            "/Users/a/x" + Backup.readsAgain, "Can't read /Users/a/x: something else", "Skipped /Users/a/disk: it is on another disk. Add it as a source to back it up",
+            "/Users/a/x" + Backup.readsAgain, "Can't read /Users/a/x: something else", "Skipped \(disk): it is on another disk. Add it as a source to back it up",
             "Can't read \(s.source)/fine: Input/output error", "Can't read attributes of \(s.source)/fine: Operation not permitted", "Can't read attributes of \(s.source): Permission denied",
         ])
-        XCTAssertEqual(more.others.count, 2)
-        XCTAssertEqual(Set(more.failures.map(\.path)), [mail, s.source, s.source + "/fine", "/Users/a/x"])
+        XCTAssertEqual(more.others, ["Can't read /Users/a/x: something else"])
+        XCTAssertEqual(Set(more.failures.map(\.path)), [mail, disk, s.source, s.source + "/fine", "/Users/a/x"])
         let changed = try XCTUnwrap(more.failures.first { $0.path == "/Users/a/x" })
-        XCTAssertTrue(changed.isChanged && !changed.isProtected && !changed.isFolder && changed.reason == "Changed during the backup")
-        XCTAssertEqual(Backup.notAllowed([Failure(path: s.source + "/fine", isFolder: false, code: nil)], s.config), [], "it can be read")
+        XCTAssertTrue(changed.isChanged && !changed.isOtherDisk && !changed.isProtected && !changed.isFolder && changed.reason == "Changed during the backup")
+        let otherDisk = try XCTUnwrap(more.failures.first { $0.path == disk })
+        XCTAssertTrue(otherDisk.isOtherDisk && !otherDisk.isChanged && !otherDisk.isProtected && otherDisk.isFolder && otherDisk.reason == "On another disk")
+        XCTAssertEqual(otherDisk.explanation, "On another disk. Add it as a source to back it up")
+        XCTAssertEqual(Backup.notAllowed([Failure(path: s.source + "/fine", isFolder: false, code: nil), otherDisk], s.config), [], "it can be read")
         XCTAssertEqual(["fine", "secret: 1", "folder", "not there"].map { Failure.canRead(s.source + "/" + $0) }, [true, false, false, false])
         symlink("nowhere", s.source + "/link")
         XCTAssertTrue(Failure.canRead(s.source + "/link") && Failure.canRead(s.source))
