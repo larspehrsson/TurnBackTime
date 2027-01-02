@@ -94,6 +94,49 @@ extension Repository {
                        lastCompleteRun: try catalog.runs(where: "computer=? AND complete=1", [id]).last,
                        waiting: try waitingBytes(), waitingSince: try waitingSince())
     }
+
+    /// What every computer has in the backup.
+    public struct Usage {
+        public struct Part {
+            /// Now, without deleted files and old versions.
+            public var files: Int64 = 0
+            public var bytes: Int64 = 0
+            public var versions: Int64 = 0
+            /// The space for contents that no other computer has, also of old versions.
+            public var stored: Int64 = 0
+        }
+        public var mine = Part()
+        /// By the number of the computer.
+        public var others: [Int64: Part] = [:]
+        /// The space for contents that several computers have. Those are stored once.
+        public var shared: Int64 = 0
+
+        public var total: Part {
+            others.values.reduce(mine) { .init(files: $0.files + $1.files, bytes: $0.bytes + $1.bytes, versions: $0.versions + $1.versions, stored: $0.stored + $1.stored) }
+        }
+    }
+
+    /// Goes through the whole catalog, which takes a second with a million versions.
+    public func usage() throws -> Usage {
+        var parts: [Int64: Usage.Part] = [:], usage = Usage()
+        for (id, versions, files, bytes) in try catalog.db.query("""
+            SELECT r.computer, count(*), sum(v.ended_run IS NULL), sum(CASE WHEN v.ended_run IS NULL AND v.kind=1 THEN v.size ELSE 0 END)
+            FROM versions v JOIN runs r ON r.id=v.created_run WHERE v.kind<>2 GROUP BY r.computer
+            """, [], { ($0.int(0), $0.int(1), $0.int(2), $0.int(3)) }) { parts[id] = .init(files: files, bytes: bytes, versions: versions) }
+        for (id, stored) in try catalog.db.query("""
+            WITH used AS (
+                SELECT c.object, r.computer FROM chunks c JOIN versions v ON v.id=c.version JOIN runs r ON r.id=v.created_run
+                UNION ALL SELECT v.metadata, r.computer FROM versions v JOIN runs r ON r.id=v.created_run WHERE v.metadata IS NOT NULL),
+            users AS (SELECT object, min(computer) AS first, max(computer) AS last FROM used GROUP BY object)
+            SELECT CASE WHEN first=last THEN first END AS only, sum(o.stored) FROM users JOIN objects o ON o.id=object GROUP BY only
+            """, [], { ($0.optionalInt(0), $0.int(1)) }) {
+            if let id { parts[id, default: .init()].stored = stored } else { usage.shared = stored }
+        }
+        if let me = try currentPlace()?.id { usage.mine = parts.removeValue(forKey: me) ?? .init() }
+        for c in try others() where parts[c.id] == nil { parts[c.id] = .init() }  // it has no files yet
+        usage.others = parts
+        return usage
+    }
 }
 
 // MARK: For browsing as a tree

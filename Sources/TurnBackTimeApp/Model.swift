@@ -353,6 +353,22 @@ final class BackupModel: ObservableObject, Identifiable {
         }
     }
 
+    /// What every computer has in the backup, see `Repository.usage`. In the background and kept, like the sizes.
+    func findUsage(then: @escaping (Repository.Usage) -> Void) {
+        if let usage, usage.generation == generation { return then(usage.of) }
+        let config = config, home = home, generation = generation
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let found = try? Repository(config, home: home).usage() else { return }
+            DispatchQueue.main.async {
+                guard generation == self.generation else { return }
+                self.usage = (generation, found)
+                then(found)
+            }
+        }
+    }
+
+    private var usage: (generation: Int, of: Repository.Usage)?
+
     /// What a backup did with every file. Nil when that can't be read.
     func changes(in run: RunInfo) async -> ChangeList? {
         let config = config, home = home

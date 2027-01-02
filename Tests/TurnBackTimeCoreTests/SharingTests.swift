@@ -70,6 +70,54 @@ final class SharingTests: XCTestCase {
         try s.dataFiles().reduce(0) { try $0 + Disk.status(s.destination + "/" + $1).st_size }
     }
 
+    /// What each computer uses by itself and what they share is together everything that is stored.
+    func testUsage() throws {
+        let s = try Sandbox(), a = try Machine("a", s), b = try Machine("b", s), c = try Machine("c", s)
+        let common = random(400_000), old = random(200_000), later = random(50_000)
+        try a.write("common", common)
+        try a.write("mine", old)
+        try a.create()
+        try a.backup()
+        let alone = try a.open().usage()
+        XCTAssertEqual([alone.mine.files, alone.mine.versions, alone.shared, Int64(alone.others.count)], [2, 2, 0, 0])
+        XCTAssertEqual(alone.mine.stored, try a.open().summary().stored)
+
+        try a.write("mine", random(100_000))
+        try a.write("gone", later)
+        try a.backup()
+        try a.delete("gone")
+        try a.backup()
+        try b.write("other name", common)
+        try b.write("theirs", random(300_000))
+        try b.join()
+        try b.backup()
+        // In common with what only an old version of the first one has, and with a deleted file.
+        try c.write("old", old)
+        try c.write("later", later)
+        try c.join()
+        try c.backup()
+        try a.backup()
+
+        let usage = try a.open().usage(), summary = try a.open().summary()
+        XCTAssertEqual([usage.mine.files, usage.mine.bytes, usage.mine.versions], [summary.files, summary.bytes, summary.versions])
+        XCTAssertEqual([usage.mine.files, usage.mine.versions], [2, 4])
+        let others = try a.open().others(), ids = ["b", "c"].compactMap { name in others.first { $0.name == name }?.id }
+        XCTAssertEqual(Set(usage.others.keys), Set(ids))
+        XCTAssertEqual(ids.map { usage.others[$0]?.files }, [2, 2])
+        XCTAssertEqual(ids.map { usage.others[$0]?.bytes }, [700_000, 250_000])
+        func assertClose(_ stored: Int64?, _ bytes: Int64, line: UInt = #line) { XCTAssertEqual(Double(stored ?? -1), Double(bytes), accuracy: 5000, line: line) }
+        assertClose(usage.mine.stored, 100_000)
+        assertClose(usage.others[ids[0]]?.stored, 300_000)
+        assertClose(usage.others[ids[1]]?.stored, 0)
+        assertClose(usage.shared, 650_000)
+        XCTAssertEqual(usage.total.stored + usage.shared, summary.stored)
+        XCTAssertEqual(usage.total.files, 6)
+
+        // The others see the same from their side.
+        let theirs = try c.open().usage()
+        XCTAssertEqual([theirs.shared, theirs.mine.stored, theirs.others[1]?.stored], [usage.shared, usage.others[ids[1]]?.stored, usage.mine.stored])
+    }
+
     /// The log is about what happened on this Mac, and says whose files they were.
     func testRestoreOfAnotherComputerInTheLog() throws {
         let s = try Sandbox(), a = try Machine("a", s), b = try Machine("b", s)

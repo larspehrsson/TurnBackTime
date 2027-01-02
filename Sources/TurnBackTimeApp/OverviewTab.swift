@@ -7,6 +7,7 @@ struct OverviewTab: View {
     @State private var editing: SettingsSheet.Page?
     @State private var sizes: [Int64: Int64]?
     @State private var measured = 0
+    @State private var usage: Repository.Usage?
     @State private var lines: [WhatList.Line] = []
     @State var open = WhatList.Open()
 
@@ -57,9 +58,13 @@ struct OverviewTab: View {
             }
             if let s = backup.summary, s.lastCompleteRun != nil {
                 Section("Contents") {
-                    LabeledContent("Files", value: "\(s.files.formatted()) (\(Format.size(s.bytes)))")
-                    LabeledContent("Versions", value: s.versions.formatted())
-                    LabeledContent(backup.others.isEmpty ? "Space used" : "Space used by all computers", value: Format.size(s.stored))
+                    if backup.others.isEmpty {
+                        LabeledContent("Files", value: "\(s.files.formatted()) (\(Format.size(s.bytes)))")
+                        LabeledContent("Versions", value: s.versions.formatted())
+                        LabeledContent("Space used", value: Format.size(s.stored))
+                    } else {
+                        UsageTable(computers: backup.others, usage: usage, stored: s.stored)
+                    }
                 }
             }
             Section("Options") {
@@ -74,6 +79,7 @@ struct OverviewTab: View {
         }
         .formStyle(.grouped)
         .onChange(of: backup.generation, initial: true) { backup.folderSizes(at: .everything) { (sizes, measured) = ($0, measured + 1) } }
+        .onChange(of: backup.generation, initial: true) { if !backup.others.isEmpty { backup.findUsage { usage = $0 } } }
         .onChange(of: WhatList.Input(measured: measured, generation: backup.generation, sources: backup.config.sources, left: backup.config.excludedPaths, open: open), initial: true) {
             lines = WhatList.lines(backup, sizes, open)
         }
@@ -96,6 +102,51 @@ struct OverviewTab: View {
     }
 
     static func short(_ path: String) -> String { (path as NSString).abbreviatingWithTildeInPath }
+}
+
+/// What every computer has in a backup that they share, and what they have in common.
+struct UsageTable: View {
+    var computers: [Computer]
+    /// Nil until it is known.
+    var usage: Repository.Usage?
+    var stored: Int64
+
+    var body: some View {
+        Grid(alignment: .trailing, horizontalSpacing: 20, verticalSpacing: 9) {
+            GridRow {
+                Text("").gridColumnAlignment(.leading)
+                Text("Files")
+                Text("Size").help("Of the files as they are now, without old versions")
+                Text("Versions")
+                Text("Space used").help("In the backup, with all versions")
+            }
+            .foregroundStyle(.secondary)
+            row("This Mac", usage?.mine).help(Self.own)
+            ForEach(computers) { c in row(c.name, usage?.others[c.id]).help(Self.own) }
+            GridRow {
+                name("Shared between computers").gridCellColumns(4)
+                Text(usage.map { Format.size($0.shared) } ?? "–")
+            }
+            .help("Contents that more than one computer has. They are stored once")
+            Divider()
+            row("All computers", usage?.total, stored: stored)
+        }
+        .monospacedDigit()
+    }
+
+    private static let own = "The space is for what no other computer has"
+
+    private func name(_ text: String) -> some View { Text(text).lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading) }
+
+    private func row(_ title: String, _ part: Repository.Usage.Part?, stored: Int64? = nil) -> some View {
+        GridRow {
+            name(title)
+            Text(part?.files.formatted() ?? "–")
+            Text(part.map { Format.size($0.bytes) } ?? "–")
+            Text(part?.versions.formatted() ?? "–")
+            Text((stored ?? part?.stored).map(Format.size) ?? "–")
+        }
+    }
 }
 
 struct SettingsSheet: View {

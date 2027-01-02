@@ -88,6 +88,8 @@ of an old one, with its folders and versions; the old one can't back up there an
 - Each computer has its own folders, exclusions, schedule and cleanup rules, and its own files in the Recovery tab. The
   menu "Computer" there shows the files of the others, with their newest backups when the drive is connected. Those can
   only be recovered to a folder that you choose.
+- "Contents" on the Backup tab shows what each computer has in the backup, the space that only it uses, and the space for what
+  several of them have.
 - A cleanup on one computer is for all of them, each by its own rules. So one with a schedule for it is enough.
 - **All computers use the same password, and anyone who has it can read the files of all of them.** Their file names are also in
   the catalog on each Mac. For people who shouldn't see each other's files, make separate backups.

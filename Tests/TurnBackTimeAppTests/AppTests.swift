@@ -1490,6 +1490,16 @@ final class AppTests: XCTestCase {
         try draw("existing", ExistingSheet())
         try draw("existing-login", ExistingSheet(path: model.config.destination, share: share))
         try draw("settings", SettingsWindow())
+        var studio = Computer.first
+        (studio.id, studio.name) = (2, "Studio Mac")
+        var usage = Repository.Usage()
+        (usage.mine.files, usage.mine.bytes, usage.mine.versions, usage.mine.stored, usage.shared) = (210_000, 48_000_000_000, 350_000, 52_000_000_000, 9_000_000_000)
+        var theirs = Repository.Usage.Part()
+        (theirs.files, theirs.bytes, theirs.versions, theirs.stored) = (80_000, 21_000_000_000, 95_000, 14_000_000_000)
+        usage.others = [2: theirs]
+        for (name, known) in [("usage", usage), ("usage-unknown", nil)] {
+            try draw(name, Form { Section("Contents") { UsageTable(computers: [studio], usage: known, stored: 75_000_000_000) } }.formStyle(.grouped).frame(width: 640, height: 260))
+        }
         var report = BackupReport()
         (report.newFiles, report.bytesRead, report.bytesStored) = (123_553, 141_486_090_900, 127_847_111_100)
         let parts = Format.progress(report) + ["1h 6m 40s"]
