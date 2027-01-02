@@ -10,9 +10,21 @@ There is a Mac app, and a command-line tool that does the same, apart from the s
 
 ## The app
 
-Get the DMG from [Releases](https://github.com/larspehrsson/TurnBackTime/releases/latest), open it, and drag TurnBackTime to
-Applications. It works on Macs with macOS 14 or later, and updates itself: see TurnBackTime > Settings. An update waits until a
-backup or restore is done, and only comes while the window is open.
+Install it with [Homebrew](https://brew.sh):
+
+```sh
+brew install --cask larspehrsson/tap/turnbacktime
+```
+
+Homebrew may ask you to trust the tap first. If TurnBackTime is already in Applications, add `--adopt` to let Homebrew take it over.
+
+Or get the DMG from [Releases](https://github.com/larspehrsson/TurnBackTime/releases/latest), open it, and drag TurnBackTime to
+Applications.
+
+It works on Macs with macOS 14 or later, and updates itself, also when Homebrew installed it: see TurnBackTime > Settings. An update
+waits until a backup or restore is done, and only comes while the window is open. `brew upgrade` skips it, unless you add `--greedy`.
+
+To remove it again: `brew uninstall --cask turnbacktime`. With `--zap`, its settings go too. Your backups stay on the network drive.
 
 In the Recovery tab, right-click a file to see its versions,
 or double-click it for the full list. The size of a folder is what recovering it brings back, so deleted files in it don't count.
@@ -118,11 +130,13 @@ see: in a ticked folder, hidden folders are backed up either way. To leave one o
 
 ## The command-line tool
 
-The app contains it, in `TurnBackTime.app/Contents/Helpers/turnback`. Put a link to it in your PATH:
+The app contains it, in `TurnBackTime.app/Contents/Helpers/turnback`. Homebrew puts it in your PATH. Without Homebrew, make a link to it:
 
 ```sh
 ln -s /Applications/TurnBackTime.app/Contents/Helpers/turnback /usr/local/bin/
+```
 
+```sh
 turnback init MacBook --to /Volumes/storage --source ~/Documents --source ~/code
 turnback backup --dry-run                      # see what would happen
 turnback backup

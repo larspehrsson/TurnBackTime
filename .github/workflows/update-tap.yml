@@ -1,0 +1,100 @@
+name: update-tap
+
+# Points the Homebrew cask (Casks/turnbacktime.rb in larspehrsson/homebrew-tap) at a tagged
+# release. build.yml calls this after publishing one. To do it again by hand:
+#   gh workflow run update-tap.yml -f tag=v0.2.0
+#
+# TAP_DEPLOY_KEY is the private half of a deploy key that can write to the tap repository only.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag, e.g. v0.2.0
+        required: true
+        type: string
+    secrets:
+      TAP_DEPLOY_KEY:
+        required: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, e.g. v0.2.0
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  cask:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # One at a time, so two releases never push to the tap at once.
+    concurrency:
+      group: update-tap
+      cancel-in-progress: false
+    steps:
+      - name: Check the deploy key
+        env:
+          TAP_DEPLOY_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
+        run: |
+          if [ -z "$TAP_DEPLOY_KEY" ]; then
+            echo "::error::No TAP_DEPLOY_KEY secret: the Homebrew cask was not updated (see DEVELOPMENT.md)"
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: larspehrsson/homebrew-tap
+          ref: main
+          ssh-key: ${{ secrets.TAP_DEPLOY_KEY }}
+
+      - name: Update the cask
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          cask="Casks/turnbacktime.rb"
+          if ! [[ "$TAG" =~ ^v([0-9]+(\.[0-9]+)+)$ ]]; then
+            echo "::notice::$TAG isn't a plain version tag (vX.Y.Z), so the cask stays as it is"
+            exit 0
+          fi
+          version="${BASH_REMATCH[1]}"
+
+          # Rebuilding an old tag must not take the cask back to it. The same version goes
+          # through: building a tag again replaces its pkg, which changes the hash.
+          current=$(sed -n 's/^  version "\(.*\)"$/\1/p' "$cask")
+          if [ -z "$current" ]; then
+            echo "::error::No version line found in $cask"
+            exit 1
+          fi
+          newest=$(printf '%s\n' "$current" "$version" | sort -V | tail -n 1)
+          if [ "$newest" != "$version" ]; then
+            echo "::notice::The cask is already at $current, which is newer than $version"
+            exit 0
+          fi
+
+          # The same URL the cask uses, so a release that can't be downloaded fails here.
+          dmg="$RUNNER_TEMP/TurnBackTime.dmg"
+          curl -fsSL --retry 5 --retry-all-errors -o "$dmg" \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/TurnBackTime-$version.dmg"
+          sha=$(sha256sum "$dmg" | cut -d ' ' -f 1)
+
+          sed -i -e "s/^  version \".*\"\$/  version \"$version\"/" \
+            -e "s/^  sha256 \".*\"\$/  sha256 \"$sha\"/" "$cask"
+          if ! grep -qxF "  version \"$version\"" "$cask" || ! grep -qxF "  sha256 \"$sha\"" "$cask"; then
+            echo "::error::Could not set the version and sha256 in $cask"
+            exit 1
+          fi
+
+          if git diff --quiet; then
+            # Connecting to push still shows whether the key can write.
+            git push --dry-run origin HEAD:main
+            echo "::notice::The cask is already up to date at $version"
+            exit 0
+          fi
+          git diff
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -qam "feat: update turnbacktime to $version"
+          git push origin HEAD:main
+          echo "::notice::The cask now installs $version"
