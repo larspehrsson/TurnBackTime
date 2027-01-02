@@ -18,7 +18,7 @@ struct TurnBackTimeApp: App {
         Window("TurnBackTime", id: "main") {
             ContentView()
                 .environmentObject(model)
-                .frame(minWidth: 860, minHeight: 540)
+                .frame(minWidth: 940, minHeight: 540)
                 .onAppear { delegate.model = model }
         }
         .defaultSize(width: 1150, height: 740)
@@ -119,6 +119,23 @@ enum Format {
     }
     static func day(_ date: Date) -> String { onlyDay.string(from: date) }
     static func time(_ date: Date) -> String { onlyTime.string(from: date) }
+
+    /// With the parts in the order that the user's region has them in.
+    private static func formatter(_ parts: String) -> DateFormatter {
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate(parts)
+        return f
+    }
+    private static let dayAndMonth = formatter("EEEEdMMMM"), weekdayAndDay = formatter("EEEEd"), monthYear = formatter("MMMMyyyy"), onlyMonth = formatter("LLLL"), onlyYear = formatter("yyyy")
+
+    /// A day so close that the year is clear.
+    static func nearDay(_ date: Date) -> String {
+        Calendar.current.isDateInToday(date) || Calendar.current.isDateInYesterday(date) ? day(date) : dayAndMonth.string(from: date)
+    }
+    static func dayOfMonth(_ date: Date) -> String { weekdayAndDay.string(from: date) }
+    static func monthAndYear(_ date: Date) -> String { monthYear.string(from: date) }
+    static func month(_ date: Date) -> String { onlyMonth.string(from: date) }
+    static func year(_ date: Date) -> String { onlyYear.string(from: date) }
 
     static func duration(_ seconds: TimeInterval) -> String {
         if seconds < 1 { return "less than 1s" }

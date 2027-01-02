@@ -76,7 +76,7 @@ struct RecoveryTree: NSViewRepresentable {
         let old = context.coordinator.parent
         context.coordinator.parent = self
         if old.moment != moment || old.search != search {
-            context.coordinator.reload()
+            context.coordinator.follow()
         } else if old.generation != generation {
             context.coordinator.keepingPlace { context.coordinator.reload() }
         }
@@ -102,6 +102,10 @@ struct RecoveryTree: NSViewRepresentable {
         private var sizes: [Int64: Int64]?
         /// What the sizes are of, or will be when they are there.
         private var measured: (moment: Moment, generation: Int)?
+        /// What the user selected. It stays this while a backup without it is shown, for the next one that has it.
+        private var wanted: [String] = []
+        /// Whether the selection changes because of something else than the user.
+        private var isChanging = false
 
         init(_ parent: RecoveryTree) { self.parent = parent }
 
@@ -109,6 +113,8 @@ struct RecoveryTree: NSViewRepresentable {
 
         func reload() {
             guard let tree else { return }
+            isChanging = true
+            defer { isChanging = false }
             measure()
             if !parent.search.isEmpty {
                 let hits = (try? parent.backup.browsed.search(parent.search, at: parent.moment)) ?? []
@@ -140,11 +146,43 @@ struct RecoveryTree: NSViewRepresentable {
             let place = clip.bounds.origin, top = path(first), above = place.y - tree.rect(ofRow: first).minY
             change()
             let rows = (0..<tree.numberOfRows).map(path)
-            tree.selectRowIndexes(IndexSet(rows.indices.filter { rows[$0].map(selected.contains) == true }), byExtendingSelection: false)
+            select(IndexSet(rows.indices.filter { rows[$0].map(selected.contains) == true }))
             let row = top.flatMap { rows.firstIndex(of: $0) }
             clip.scroll(to: NSPoint(x: place.x, y: row.map { tree.rect(ofRow: $0).minY + above } ?? place.y))
             tree.enclosingScrollView?.reflectScrolledClipView(clip)
             selectionChanged()
+        }
+
+        /// Shows something else, with what the user selected still selected and in view. When none of it is there,
+        /// such as in a backup from before it was made, the folder that it was in is selected.
+        func follow() {
+            guard let tree else { return }
+            keepingPlace { reload() }
+            let found = wanted.compactMap(find), isThere = found.contains(where: \.isIt)
+            // Only now, because opening a folder moves the rows below it.
+            let rows = IndexSet(found.filter { $0.isIt || !isThere }.map { tree.row(forItem: $0.node) }.filter { $0 >= 0 })
+            select(rows)
+            if let first = rows.first { tree.scrollRowToVisible(first) }
+            selectionChanged()
+        }
+
+        /// Without this being what the user wants.
+        private func select(_ rows: IndexSet) {
+            isChanging = true
+            tree?.selectRowIndexes(rows, byExtendingSelection: false)
+            isChanging = false
+        }
+
+        /// What is at this path, or else the last folder on the way there. Opens the folders that lead to it.
+        private func find(_ path: String) -> (node: RecoveryNode, isIt: Bool)? {
+            guard parent.search.isEmpty else { return top.first { $0.path == path }.map { ($0, true) } }
+            var last: RecoveryNode?
+            for name in path.split(separator: "/").map(String.init) {
+                guard let next = children(last).first(where: { $0.item.name == name }) else { return last.map { ($0, false) } }
+                if let last { tree?.expandItem(last) }
+                last = next
+            }
+            return last.map { ($0, true) }
         }
 
         private func node(_ item: BrowseItem, _ path: String) -> RecoveryNode {
@@ -169,6 +207,7 @@ struct RecoveryTree: NSViewRepresentable {
         private func showSizes() {
             guard let tree else { return }
             let selected = tree.selectedRowIndexes.compactMap { tree.item(atRow: $0) }
+            let isInView = tree.selectedRowIndexes.first.map { tree.rows(in: tree.visibleRect).contains($0) } ?? false
             let isSorted = tree.sortDescriptors.first?.key == "size"
             func update(_ nodes: [RecoveryNode]) -> [RecoveryNode] {
                 for n in nodes {
@@ -179,26 +218,18 @@ struct RecoveryTree: NSViewRepresentable {
             }
             top = update(top)
             // The same folders, so what is open stays open.
+            isChanging = true
             tree.reloadData()
-            tree.selectRowIndexes(IndexSet(selected.map { tree.row(forItem: $0) }.filter { $0 >= 0 }), byExtendingSelection: false)
+            select(IndexSet(selected.map { tree.row(forItem: $0) }.filter { $0 >= 0 }))
+            if isSorted, isInView, let first = tree.selectedRowIndexes.first { tree.scrollRowToVisible(first) }
         }
 
         /// Opens the folders that lead to these, and selects them.
         func reveal(_ paths: [String]) {
             guard let tree else { return }
-            var rows = IndexSet()
-            var found: [RecoveryNode] = []
-            for path in paths {
-                var parent: RecoveryNode?
-                for name in path.split(separator: "/").map(String.init) {
-                    if let parent { tree.expandItem(parent) }
-                    guard let next = children(parent).first(where: { $0.item.name == name }) else { parent = nil; break }
-                    parent = next
-                }
-                if let parent { found.append(parent) }
-            }
+            let found = paths.compactMap(find).filter(\.isIt).map(\.node)
             // Only now, because opening a folder moves the rows below it.
-            for node in found where tree.row(forItem: node) >= 0 { rows.insert(tree.row(forItem: node)) }
+            let rows = IndexSet(found.map { tree.row(forItem: $0) }.filter { $0 >= 0 })
             if found.count == 1, found[0].item.isFolder { tree.expandItem(found[0]) }
             tree.selectRowIndexes(rows, byExtendingSelection: false)
             if let first = rows.first { tree.scrollRowToVisible(min(first + 8, tree.numberOfRows - 1)); tree.scrollRowToVisible(first) }
@@ -249,15 +280,20 @@ struct RecoveryTree: NSViewRepresentable {
         func outlineView(_ v: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int { children(item).count }
         func outlineView(_ v: NSOutlineView, child index: Int, ofItem item: Any?) -> Any { children(item)[index] }
         func outlineView(_ v: NSOutlineView, isItemExpandable item: Any) -> Bool { parent.search.isEmpty && (item as! RecoveryNode).item.isFolder }
-        func outlineView(_ v: NSOutlineView, sortDescriptorsDidChange old: [NSSortDescriptor]) { reload() }
+        func outlineView(_ v: NSOutlineView, sortDescriptorsDidChange old: [NSSortDescriptor]) { follow() }
 
         func outlineViewItemDidExpand(_ n: Notification) { if let node = n.userInfo?["NSObject"] as? RecoveryNode { opened?.insert(node.path) } }
         func outlineViewItemDidCollapse(_ n: Notification) { if let node = n.userInfo?["NSObject"] as? RecoveryNode { opened?.remove(node.path) } }
-        func outlineViewSelectionDidChange(_ n: Notification) { selectionChanged() }
+        func outlineViewSelectionDidChange(_ n: Notification) {
+            if !isChanging { wanted = selectedNodes.map(\.path) }
+            selectionChanged()
+        }
+
+        private var selectedNodes: [RecoveryNode] { tree?.selectedRowIndexes.compactMap { tree?.item(atRow: $0) as? RecoveryNode } ?? [] }
 
         private func selectionChanged() {
-            guard let tree else { return }
-            let nodes = tree.selectedRowIndexes.compactMap { tree.item(atRow: $0) as? RecoveryNode }
+            guard tree != nil else { return }
+            let nodes = selectedNodes
             DispatchQueue.main.async { if self.parent.selected != nodes { self.parent.selected = nodes } }
         }
 
@@ -395,7 +431,7 @@ struct RecoveryTree: NSViewRepresentable {
     }
 }
 
-private final class ActionItem: NSMenuItem {
+final class ActionItem: NSMenuItem {
     private let run: () -> Void
 
     init(_ title: String, _ run: @escaping () -> Void) {

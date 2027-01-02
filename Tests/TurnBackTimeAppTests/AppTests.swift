@@ -367,6 +367,116 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(place(), before)
     }
 
+    /// Going through the backups keeps the selected file, or the folder that it was in.
+    @MainActor func testSelectionFollowsTheMoment() throws {
+        let model = try makeBackup(), folder = source + "/folder"
+        for i in 100..<300 { try write("folder/\(i).txt", "\(i)") }
+        model.backUp()
+        wait("backup") { !model.isBusy }
+        let (outline, c) = tree(model)
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        scroll.documentView = outline
+        func selected() -> [String] {
+            RunLoop.main.run(until: Date() + 0.05)
+            return outline.selectedRowIndexes.compactMap { (outline.item(atRow: $0) as? RecoveryNode)?.path }
+        }
+        func select(_ names: String...) throws { outline.selectRowIndexes(IndexSet(try names.map { outline.row(forItem: try XCTUnwrap(node(outline, $0))) }), byExtendingSelection: false) }
+        func show(_ moment: Moment) -> [String] { c.parent.moment = moment; c.follow(); return selected() }
+        func isInView() -> Bool { outline.rows(in: outline.visibleRect).contains(outline.selectedRow) }
+
+        // It was deleted before the second backup, was back in the third one, and is deleted now.
+        try select("gone.txt")
+        XCTAssertEqual(show(.run(4)), [folder])
+        XCTAssertEqual(show(.run(3)), [folder + "/gone.txt"])
+        XCTAssertEqual(show(.run(2)), [folder])
+        XCTAssertEqual(show(.run(1)), [folder + "/gone.txt"])
+        XCTAssertEqual(show(.everything), [folder + "/gone.txt"])
+
+        // Of several, only those that are there. Their folder would be much more than what was selected.
+        try select("gone.txt", "file.txt")
+        XCTAssertEqual(show(.run(2)), [folder + "/file.txt"])
+        XCTAssertEqual(show(.run(3)), [folder + "/file.txt", folder + "/gone.txt"])
+
+        // What the user selects then is what counts from there on.
+        XCTAssertEqual(show(.run(2)), [folder + "/file.txt"])
+        try select("folder")
+        XCTAssertEqual(show(.run(3)), [folder])
+        outline.deselectAll(nil)
+        XCTAssertEqual(show(.everything), [])
+
+        // In view, also far down and when the order changes.
+        try select("290.txt")
+        XCTAssertEqual(show(.run(1)), [folder])
+        XCTAssertTrue(isInView())
+        XCTAssertEqual(show(.run(5)), [folder + "/290.txt"])
+        XCTAssertTrue(isInView())
+        outline.sortDescriptors = [NSSortDescriptor(key: "name", ascending: false)]
+        XCTAssertEqual(selected(), [folder + "/290.txt"])
+        XCTAssertTrue(isInView())
+
+        // Searching shows other files for a while.
+        c.parent.search = "file"
+        c.follow()
+        XCTAssertEqual(selected(), [])
+        c.parent.search = "90"
+        c.follow()
+        XCTAssertEqual(selected(), [folder + "/290.txt"])
+        c.parent.search = ""
+        c.follow()
+        XCTAssertEqual(selected(), [folder + "/290.txt"])
+        XCTAssertTrue(isInView())
+    }
+
+    func testOlderAndNewerBackup() {
+        let runs = [3, 2, 1].map { RunInfo(id: $0, started: Date(), finished: Date(), complete: true) }
+        XCTAssertEqual(RecoveryTab.step(.everything, 1, in: runs), .run(3))
+        XCTAssertEqual(RecoveryTab.step(.run(3), 1, in: runs), .run(2))
+        XCTAssertNil(RecoveryTab.step(.run(1), 1, in: runs))
+        XCTAssertEqual(RecoveryTab.step(.run(1), -1, in: runs), .run(2))
+        XCTAssertEqual(RecoveryTab.step(.run(3), -1, in: runs), .everything)
+        XCTAssertNil(RecoveryTab.step(.everything, -1, in: runs))
+        XCTAssertNil(RecoveryTab.step(.everything, 1, in: []))
+    }
+
+    /// Three years with a backup every two hours.
+    @MainActor func testMenuWithBackups() throws {
+        _ = NSApplication.shared  // it sends what is chosen in a menu, and this test can be the only one in its process
+        let calendar = Calendar.current, now = Date(), today = calendar.startOfDay(for: now), noon = calendar.date(bySettingHour: 12, minute: 0, second: 0, of: now)!
+        var runs: [RunInfo] = [], id: Int64 = 20_000
+        func add(_ date: Date) { runs.append(RunInfo(id: id, started: date, finished: date, complete: true)); id -= 1 }
+        for day in 0..<1095 { for hour in 0..<12 { add(calendar.date(byAdding: .day, value: -day, to: noon)! - Double(hour) * 3600) } }
+        let groups = MomentGroup.all(runs, now: now)
+        XCTAssertEqual(groups.count, 3)
+        XCTAssertEqual(groups[0].count, 7)
+        XCTAssertEqual(groups[0].prefix(2).map(\.title), [Format.day(now), Format.day(today - 3600)])
+        XCTAssertTrue((11...12).contains(groups[1].count), "\(groups[1].count)")
+        XCTAssertTrue((2...3).contains(groups[2].count), "\(groups[2].count)")
+        func all(_ g: MomentGroup) -> [RunInfo] { g.runs + g.groups.flatMap(all) }
+        XCTAssertEqual(groups.joined().flatMap(all).map(\.id), runs.map(\.id), "each one once, newest first")
+        // Made while the clock was ahead. That isn't "this week".
+        let ahead = RunInfo(id: 30_000, started: now, finished: calendar.date(byAdding: .year, value: 2, to: now)!, complete: true)
+        XCTAssertEqual(MomentGroup.all([ahead] + runs, now: now)[1].first.map(all)?.map(\.id), [30_000])
+        XCTAssertEqual(MomentGroup.all([]).count, 0)
+
+        var moment = Moment.run(runs[500].id)
+        let menu = MomentMenu(runs: runs, moment: .init(get: { moment }, set: { moment = $0 }), title: ""), c = menu.makeCoordinator()
+        func checked(_ m: NSMenu) -> NSMenuItem? { m.items.first { $0.state == .on } }
+        c.menuNeedsUpdate(c.menu)
+        XCTAssertEqual(c.menu.items.first?.title, "Everything, also deleted files")
+        XCTAssertLessThan(c.menu.items.count, 28)
+        // Following the checkmarks leads to the one that is shown.
+        var last = c.menu, steps = 0
+        while let sub = checked(last)?.submenu { c.menuNeedsUpdate(sub); last = sub; steps += 1 }
+        XCTAssertEqual(steps, 2, "a month and a day")
+        XCTAssertEqual(last.items.count, 12)
+        XCTAssertEqual(checked(last)?.title, Format.time(runs[500].finished))
+        last.performActionForItem(at: 0)
+        wait("chosen") { moment != .run(runs[500].id) }
+        XCTAssertEqual(moment, .run(runs[492].id))
+        c.menu.performActionForItem(at: 0)
+        wait("chosen") { moment == .everything }
+    }
+
     @MainActor func testPurge() throws {
         let model = try makeBackup()
         try FileManager.default.removeItem(atPath: source + "/folder")

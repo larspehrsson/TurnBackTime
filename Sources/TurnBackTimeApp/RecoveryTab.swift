@@ -32,18 +32,25 @@ struct RecoveryTab: View {
         VStack(spacing: 0) {
             HStack(spacing: 14) {
                 if !backup.others.isEmpty {
-                    menu("Computer:", $backup.viewing, showing: backup.others.first { $0.id == backup.viewing }?.name ?? "This Mac") {
-                        Text("This Mac").tag(Int64?.none)
-                        Divider()
-                        ForEach(backup.others) { Text($0.name).tag(Int64?.some($0.id)) }
+                    menu("Computer:", showing: backup.others.first { $0.id == backup.viewing }?.name ?? "This Mac") {
+                        Picker("Computer:", selection: $backup.viewing) {
+                            Text("This Mac").tag(Int64?.none)
+                            Divider()
+                            ForEach(backup.others) { Text($0.name).tag(Int64?.some($0.id)) }
+                        }
+                        .labelsHidden()
                     }
-                    ProgressView().controlSize(.small).opacity(backup.isHearing ? 1 : 0).help("Looking for new backups of the other computers")
                 }
                 TextField("Search for a file or folder", text: $search).textFieldStyle(.roundedBorder)
-                menu("Show:", $moment, showing: title(moment)) {
-                    Text(title(.everything)).tag(Moment.everything)
-                    Divider()
-                    ForEach(backup.browsedRuns, id: \.id) { Text(title(.run($0.id))).tag(Moment.run($0.id)) }
+                    .overlay(alignment: .trailing) {
+                        if !backup.others.isEmpty, backup.isHearing {
+                            ProgressView().controlSize(.small).padding(.trailing, 5).help("Looking for new backups of the other computers")
+                        }
+                    }
+                HStack(spacing: 6) {
+                    menu("Show:", showing: title(moment)) { MomentMenu(runs: backup.browsedRuns, moment: $moment, title: title(moment)) }
+                    stepButton("Older Backup", "chevron.left", to: Self.step(moment, 1, in: backup.browsedRuns))
+                    stepButton("Newer Backup", "chevron.right", to: Self.step(moment, -1, in: backup.browsedRuns))
                 }
             }
             .padding(.horizontal, 18)
@@ -95,18 +102,32 @@ struct RecoveryTab: View {
     }
 
     private func title(_ moment: Moment) -> String {
-        guard case .run(let id) = moment, let run = backup.browsedRuns.first(where: { $0.id == id }) else { return "Everything, also deleted files" }
+        guard case .run(let id) = moment, let run = backup.browsedRuns.first(where: { $0.id == id }) else { return MomentMenu.everything }
         return "As it was \(Format.date(run.finished))"
     }
 
     /// A menu as wide as what it shows. The text sets the width and not the menu itself: in a window
     /// that opens at the size it had before, macOS measures the menu while it is still empty.
-    private func menu(_ label: String, _ selection: Binding<some Hashable>, showing title: String, @ViewBuilder items: () -> some View) -> some View {
+    private func menu(_ label: String, showing title: String, @ViewBuilder control: () -> some View) -> some View {
         HStack(spacing: 8) {
             Text(label).fixedSize()
             Text(title).fixedSize().hidden().padding(.leading, 10).padding(.trailing, 26).padding(.vertical, 3)
-                .overlay { Picker(label, selection: selection, content: items).labelsHidden() }
+                .overlay(content: control)
         }
+    }
+
+    /// The backup that is this many before the one that is shown. Everything comes after the newest one.
+    static func step(_ moment: Moment, _ n: Int, in runs: [RunInfo]) -> Moment? {
+        let all = [.everything] + runs.map { Moment.run($0.id) }
+        guard let i = all.firstIndex(of: moment), all.indices.contains(i + n) else { return nil }
+        return all[i + n]
+    }
+
+    private func stepButton(_ name: String, _ icon: String, to new: Moment?) -> some View {
+        Button { if let new { moment = new } } label: { Label(name, systemImage: icon).labelStyle(.iconOnly) }
+            .frame(width: 24)
+            .disabled(new == nil)
+            .help(new.map(title) ?? name)
     }
 
     private var selection: String {

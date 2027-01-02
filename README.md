@@ -16,6 +16,8 @@ backup or restore is done, and only comes while the window is open.
 
 In the Recovery tab, right-click a file to see its versions,
 or double-click it for the full list. The size of a folder is what recovering it brings back, so deleted files in it don't count.
+"Show" has every backup, by day and by month, to see everything as it was then. The arrows go to the one before or after it. The file that you
+selected stays selected, or the folder that it was in when it isn't in that backup.
 With a program such as Kaleidoscope, Beyond Compare or FileMerge, you can compare a version with the file as it is now. Choose which one in the settings.
 
 ![All versions of one file, with when each was changed and backed up](docs/versions.png)
