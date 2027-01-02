@@ -170,7 +170,7 @@ struct VersionsSheet: View {
                 TableColumn("Modified") { v in cell(v, Format.date(v.modified)) }.width(min: 150)
                 TableColumn("Size") { v in cell(v, Format.size(v.size)).monospacedDigit() }.width(80)
                 TableColumn("Backed up") { v in cell(v, Format.date(v.backedUp)) }.width(min: 150)
-                TableColumn("") { Text(state($0)).foregroundStyle(.secondary) }.width(60)
+                TableColumn("") { v in Text(state(v)).foregroundStyle(.secondary).help(state(v) == "Deleted" ? v.ended.map { "Deleted \(Format.dateInText($0))" } ?? "" : "") }.width(60)
                 TableColumn("Kept on") { v in
                     Label(v.isOnThisMac ? "This Mac" : "Drive", systemImage: v.isOnThisMac ? "laptopcomputer" : "externaldrive")
                         .foregroundStyle(isAway && !v.isOnThisMac ? .secondary : .primary)

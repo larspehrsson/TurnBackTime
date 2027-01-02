@@ -141,6 +141,11 @@ final class BrowseTests: XCTestCase {
         XCTAssertEqual(try names(.everything), ["a_1.txt 6 2", "b 1 1 deleted", "c% 1 1"])
         XCTAssertEqual(try names(.run(1)), ["a_1.txt 3 2", "b 1 1"])
         XCTAssertEqual(try names(.run(2)), ["a_1.txt 6 2", "c% 1 1"])
+        // The second backup found that it was gone. In the first one it wasn't.
+        func deleted(_ m: Moment) throws -> Date? { try XCTUnwrap(repo.search("b", at: m).first { $0.path == s.source + "/dir/b" }).item.deleted }
+        XCTAssertEqual(try deleted(.everything), try repo.completeRuns().first?.finished)
+        XCTAssertNil(try deleted(.run(1)))
+        XCTAssertNil(try XCTUnwrap(repo.search("A_", at: .everything).first).item.deleted)
         XCTAssertEqual(try repo.search("A_", at: .everything).map(\.path), [s.source + "/dir/a_1.txt"])
         XCTAssertEqual(try repo.search("%", at: .everything).map(\.item.name), ["c%"])
         XCTAssertEqual(try repo.search("b", at: .run(2)).filter { !$0.item.isFolder }.count, 0)

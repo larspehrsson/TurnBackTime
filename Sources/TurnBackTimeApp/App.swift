@@ -110,13 +110,13 @@ enum Format {
         f.doesRelativeDateFormatting = true
         return f
     }
-    private static let both = formatter(.medium, .short), onlyDay = formatter(.full, .none), onlyTime = formatter(.none, .short)
+    private static let both = formatter(.medium, .short), onlyDay = formatter(.full, .none), onlyTime = formatter(.none, .short), shortDay = formatter(.medium, .none)
 
     static func date(_ date: Date) -> String { both.string(from: date) }
     /// Not at the start of a line.
-    static func dateInText(_ date: Date) -> String {
-        Self.date(date).replacingOccurrences(of: "Today", with: "today").replacingOccurrences(of: "Yesterday", with: "yesterday")
-    }
+    static func dateInText(_ date: Date) -> String { inText(Self.date(date)) }
+    static func dayInText(_ date: Date) -> String { inText(shortDay.string(from: date)) }
+    private static func inText(_ date: String) -> String { date.replacingOccurrences(of: "Today", with: "today").replacingOccurrences(of: "Yesterday", with: "yesterday") }
     static func day(_ date: Date) -> String { onlyDay.string(from: date) }
     static func time(_ date: Date) -> String { onlyTime.string(from: date) }
 

@@ -101,7 +101,15 @@ final class AppTests: XCTestCase {
         let menu = NSMenu()
         c.fill(menu, for: gone)
         XCTAssertEqual(menu.items.first?.title, "2 Versions")
-        XCTAssertTrue(menu.items[1].title.hasSuffix("deleted"))
+        // The last backup found that it was gone.
+        let found = try XCTUnwrap(model.runs.first).finished
+        XCTAssertEqual(gone.item.deleted, found)
+        XCTAssertTrue(menu.items[1].title.hasSuffix("  –  deleted " + Format.dateInText(found)), menu.items[1].title)
+        func cell(_ n: RecoveryNode) -> NSTableCellView? { c.outlineView(outline, viewFor: NSTableColumn(identifier: .init("name")), item: n) as? NSTableCellView }
+        XCTAssertEqual(cell(gone)?.textField?.stringValue, "gone.txt (deleted today)")
+        XCTAssertEqual(cell(gone)?.toolTip, gone.path + "\nGone since the backup of " + Format.dateInText(found))
+        XCTAssertEqual(cell(try XCTUnwrap(node(outline, "file.txt")))?.textField?.stringValue, "file.txt")
+        XCTAssertFalse(Format.dayInText(found - 40 * 86400).contains(":"), "only the day")
         c.fill(menu, for: try XCTUnwrap(node(outline, "folder")))
         let folderMenu = NSMenu()
         c.fill(folderMenu, for: try XCTUnwrap(node(outline, "folder")))
@@ -117,8 +125,8 @@ final class AppTests: XCTestCase {
         let (then, d) = tree(model, moment: .run(1))
         d.fill(menu, for: try XCTUnwrap(node(then, "gone.txt")))
         XCTAssertEqual(menu.items.last?.title, "Show All Versions…", "in an earlier backup it isn't deleted")
-        let (found, _) = tree(model, search: "gone")
-        XCTAssertEqual((0..<found.numberOfRows).compactMap { (found.item(atRow: $0) as? RecoveryNode)?.path }, [source + "/folder/gone.txt"])
+        let (hits, _) = tree(model, search: "gone")
+        XCTAssertEqual((0..<hits.numberOfRows).compactMap { (hits.item(atRow: $0) as? RecoveryNode)?.path }, [source + "/folder/gone.txt"])
     }
 
     @MainActor func testExcludeFromRecoveryMenu() throws {

@@ -158,12 +158,14 @@ public struct BrowseItem {
     /// Nil for folders above the sources, which aren't backed up themselves.
     public var modified: Date?
     public var versions: Int
+    /// When a backup first found that it was gone. Nil when it isn't deleted.
+    public var deleted: Date?
 }
 
 extension Repository {
     private static let browseColumns = """
         SELECT n.id, n.name, v.kind, v.size, v.modified, v.ended_run,
-            (SELECT count(*) FROM versions x WHERE x.node=n.id AND x.kind<>2)
+            (SELECT count(*) FROM versions x WHERE x.node=n.id AND x.kind<>2), (SELECT finished FROM runs WHERE id=v.ended_run)
         FROM nodes n
         """
 
@@ -184,7 +186,7 @@ extension Repository {
     private static func item(_ r: Database.Row, _ moment: Moment) -> BrowseItem {
         BrowseItem(node: r.int(0), name: r.text(1), isFolder: r.isNull(2) || r.int(2) == 2, isLink: r.int(2) == 3,
                    isDeleted: moment == .everything && !r.isNull(5), size: r.int(3), modified: r.optionalInt(4).map(date),
-                   versions: Int(r.int(6)))
+                   versions: Int(r.int(6)), deleted: moment == .everything && !r.isNull(7) ? Date(timeIntervalSince1970: r.double(7)) : nil)
     }
 
     /// What is in a folder. Nil is the top.

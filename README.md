@@ -16,6 +16,7 @@ backup or restore is done, and only comes while the window is open.
 
 In the Recovery tab, right-click a file to see its versions,
 or double-click it for the full list. The size of a folder is what recovering it brings back, so deleted files in it don't count.
+The date of a deleted file is when a backup first found that it was gone.
 "Show" has every backup, by day and by month, to see everything as it was then. With the newest one, deleted files are hidden.
 The arrows go to the one before or after it. The file that you selected stays selected, or the folder that it was in when it
 isn't in that backup.

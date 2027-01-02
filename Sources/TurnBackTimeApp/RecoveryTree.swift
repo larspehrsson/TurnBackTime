@@ -307,7 +307,7 @@ struct RecoveryTree: NSViewRepresentable {
             switch column.identifier.rawValue {
             case "name":
                 text = parent.search.isEmpty ? i.name : node.path
-                if i.isDeleted { text += " (deleted)" }
+                if i.isDeleted { text += " (deleted\(i.deleted.map { " " + Format.dayInText($0) } ?? ""))" }
                 cell.imageView?.image = Self.icon(i)
                 cell.imageView?.alphaValue = i.isDeleted ? 0.5 : 1
             case "modified": text = i.modified.map(Format.date) ?? "–"
@@ -318,7 +318,7 @@ struct RecoveryTree: NSViewRepresentable {
             cell.textField?.stringValue = text
             cell.textField?.textColor = i.isDeleted || column.identifier.rawValue != "name" ? .secondaryLabelColor : .labelColor
             switch column.identifier.rawValue {
-            case "name": cell.toolTip = node.path
+            case "name": cell.toolTip = node.path + (i.deleted.map { "\nGone since the backup of \(Format.dateInText($0))" } ?? "")
             case "size" where i.isFolder && !i.isDeleted && parent.moment == .everything: cell.toolTip = "Everything in this folder, without deleted files"
             default: cell.toolTip = nil
             }
@@ -411,7 +411,7 @@ struct RecoveryTree: NSViewRepresentable {
             let canCompare = backup.canCompare(node.path), compare = backup.viewing == nil ? "Compare with Current File" : "Compare with This Mac's File"
             menu.addItem(.sectionHeader(title: Format.count(versions.count, "Version")))
             for v in versions.prefix(12) {
-                let state = (v.isCurrent ? "  –  current" : v.id == versions.first?.id ? "  –  deleted" : "")
+                let state = (v.isCurrent ? "  –  current" : v.id == versions.first?.id ? "  –  deleted" + (v.ended.map { " \(Format.dateInText($0))" } ?? "") : "")
                     + (backup.isAway == true ? v.isOnThisMac ? "  –  on this Mac" : "  –  on the drive, not connected" : "")
                 let item = NSMenuItem(title: "\(Format.date(v.modified))  –  \(Format.size(v.size))\(state)", action: nil, keyEquivalent: "")
                 let sub = NSMenu()
