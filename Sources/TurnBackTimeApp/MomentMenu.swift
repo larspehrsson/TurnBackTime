@@ -44,7 +44,7 @@ struct MomentGroup {
 /// The menu with all backups. An AppKit one: SwiftUI's can't check the day and month that the chosen one is
 /// in, and would make every item again at each change on screen. After a year there are thousands.
 struct MomentMenu: NSViewRepresentable {
-    static let everything = "Everything, also deleted files"
+    static let everything = "Everything, also deleted files", newest = "Newest backup, without deleted files"
 
     var runs: [RunInfo]
     @Binding var moment: Moment
@@ -96,6 +96,7 @@ struct MomentMenu: NSViewRepresentable {
                 return
             }
             add(MomentMenu.everything, .everything, to: menu)
+            if let newest = parent.runs.first { add(MomentMenu.newest, .run(newest.id), to: menu) }
             for groups in MomentGroup.all(parent.runs) {
                 menu.addItem(.separator())
                 add(groups, to: menu)

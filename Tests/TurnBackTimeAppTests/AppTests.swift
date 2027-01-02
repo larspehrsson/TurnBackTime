@@ -463,7 +463,7 @@ final class AppTests: XCTestCase {
         func checked(_ m: NSMenu) -> NSMenuItem? { m.items.first { $0.state == .on } }
         c.menuNeedsUpdate(c.menu)
         XCTAssertEqual(c.menu.items.first?.title, "Everything, also deleted files")
-        XCTAssertLessThan(c.menu.items.count, 28)
+        XCTAssertLessThan(c.menu.items.count, 29)
         // Following the checkmarks leads to the one that is shown.
         var last = c.menu, steps = 0
         while let sub = checked(last)?.submenu { c.menuNeedsUpdate(sub); last = sub; steps += 1 }
@@ -475,6 +475,15 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(moment, .run(runs[492].id))
         c.menu.performActionForItem(at: 0)
         wait("chosen") { moment == .everything }
+        // Without deleted files, right at the top.
+        XCTAssertEqual(c.menu.items[1].title, "Newest backup, without deleted files")
+        c.menu.performActionForItem(at: 1)
+        wait("chosen") { moment == .run(runs[0].id) }
+        c.menuNeedsUpdate(c.menu)
+        XCTAssertEqual(c.menu.items.filter { $0.state == .on }.map(\.title), ["Newest backup, without deleted files", Format.day(now)])
+        let empty = MomentMenu(runs: [], moment: .constant(.everything), title: "").makeCoordinator()
+        empty.menuNeedsUpdate(empty.menu)
+        XCTAssertEqual(empty.menu.items.map(\.title), ["Everything, also deleted files"])
     }
 
     @MainActor func testPurge() throws {
