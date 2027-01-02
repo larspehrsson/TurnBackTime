@@ -111,7 +111,16 @@ struct StatusIcon: View {
 }
 
 struct BackupView: View {
-    enum Tab: String, CaseIterable { case backup = "Backup", recovery = "Recovery", log = "Log" }
+    enum Tab: String, CaseIterable {
+        case backup = "Backup", recovery = "Recovery", log = "Log"
+        var icon: String {
+            switch self {
+            case .backup: "externaldrive"
+            case .recovery: "clock.arrow.circlepath"
+            case .log: "list.bullet"
+            }
+        }
+    }
 
     @ObservedObject var backup: BackupModel
     @AppStorage("tab") private var tab = Tab.backup
@@ -138,7 +147,7 @@ struct BackupView: View {
         }
         .toolbar {
             ToolbarItem(placement: .principal) {
-                Picker("View", selection: $tab) { ForEach(Tab.allCases, id: \.self) { Text($0.rawValue) } }.pickerStyle(.segmented)
+                TabPicker(tab: $tab)
             }
         }
         .onChange(of: backup.reveal, initial: true) { _, paths in if !paths.isEmpty { tab = .recovery } }
@@ -146,6 +155,32 @@ struct BackupView: View {
         .sheet(isPresented: Binding(get: { backup.askPassword != nil }, set: { if !$0 { backup.askPassword = nil } })) {
             PasswordSheet(backup: backup)
         }
+    }
+}
+
+/// The tabs, each with its icon. From AppKit, because SwiftUI's own control leaves the icons out.
+struct TabPicker: NSViewRepresentable {
+    @Binding var tab: BackupView.Tab
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSSegmentedControl {
+        let tabs = BackupView.Tab.allCases
+        let control = NSSegmentedControl(labels: tabs.map(\.rawValue), trackingMode: .selectOne, target: context.coordinator, action: #selector(Coordinator.chosen))
+        for (i, tab) in tabs.enumerated() { control.setImage(NSImage(systemSymbolName: tab.icon, accessibilityDescription: nil), forSegment: i) }
+        control.setAccessibilityLabel("View")
+        return control
+    }
+
+    func updateNSView(_ control: NSSegmentedControl, context: Context) {
+        context.coordinator.parent = self
+        control.selectedSegment = BackupView.Tab.allCases.firstIndex(of: tab) ?? 0
+    }
+
+    final class Coordinator: NSObject {
+        var parent: TabPicker
+        init(_ parent: TabPicker) { self.parent = parent }
+        @objc func chosen(_ control: NSSegmentedControl) { parent.tab = BackupView.Tab.allCases[control.selectedSegment] }
     }
 }
 

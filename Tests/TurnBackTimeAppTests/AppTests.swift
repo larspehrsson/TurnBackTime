@@ -494,6 +494,31 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(empty.menu.items.map(\.title), ["Everything, also deleted files"])
     }
 
+    @MainActor func testTabsHaveIcons() throws {
+        final class Box: ObservableObject { @Published var tab = BackupView.Tab.recovery }
+        struct Holder: View {
+            @ObservedObject var box: Box
+            var body: some View { TabPicker(tab: $box.tab) }
+        }
+        let box = Box(), window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 400, height: 60), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: Holder(box: box))
+        window.orderBack(nil)
+        defer { window.close() }
+        func find(_ view: NSView?) -> NSSegmentedControl? { view as? NSSegmentedControl ?? view?.subviews.lazy.compactMap(find).first }
+        wait("tabs") { find(window.contentView) != nil }
+        let control = try XCTUnwrap(find(window.contentView))
+        XCTAssertEqual((0..<control.segmentCount).map { control.label(forSegment: $0) }, ["Backup", "Recovery", "Log"])
+        for i in 0..<control.segmentCount { XCTAssertNotNil(control.image(forSegment: i), "\(i)") }
+        XCTAssertEqual(control.selectedSegment, 1)
+        control.selectedSegment = 2
+        _ = NSApplication.shared.sendAction(try XCTUnwrap(control.action), to: control.target, from: control)
+        wait("chosen") { box.tab == .log }
+        // Something else can also go to a tab, such as a file from Finder.
+        box.tab = .backup
+        wait("follows") { control.selectedSegment == 0 }
+    }
+
     @MainActor func testPurge() throws {
         let model = try makeBackup()
         try FileManager.default.removeItem(atPath: source + "/folder")
